@@ -16,11 +16,10 @@ def confirm():
         and env["GITHUB_WORKFLOW_REF"] == source
         and env["GITHUB_EVENT_NAME"] == "workflow_run"
         and env["GITHUB_REF"] == "refs/heads/main"
-        and env["GITHUB_RUN_ATTEMPT"] == "1"
-        and env["ENABLED"] == "true"
-        and env["EXPECTED"] == env["HEAD_SHA"],
+        and env["ENABLED"] == "true",
         "Expected an admitted main review",
     )
+    w.number(env["GITHUB_RUN_ATTEMPT"])
     target = w.Target(
         w.number(env["PR"]),
         w.c.full_sha(env["HEAD_SHA"]),

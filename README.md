@@ -7,7 +7,7 @@ are not activated by this change. Nothing here merges a pull request.
 
 ```mermaid
 flowchart TD
-    P[Fresh owner-selected PR head] --> G[gate.yml]
+    P[Delivery App opens a PR at head H] --> G[gate.yml]
     P --> Q[Claude review request]
     G --> R[gate-run.yml from main]
     R --> L[Linux: native witness tests on test merge]
@@ -21,15 +21,21 @@ flowchart TD
     S --> T[Manual dispatch on main: verify both]
     A --> T
     T --> U[Recheck binding in protected environment]
-    U --> C[App check on PR head and readback]
+    U --> C[Verdict App check on H and readback]
 ```
 
 ## Two producers, two independent receipts
 
-The owner selects **one fresh head** before a new, open, non-draft, same-repo
-PR targeting `main`. Only [pull_request.opened](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)
-starts the observation. A push to an existing PR, a new attempt or a transition
-out of draft is not a new experiment. Freeze the PR and base for its duration.
+The two Apps are already installed with separate roles
+([§185](https://github.com/cdeust/architect-os/blob/2b881b0023375e9171b39c4c50a51476d85ab6ea/docs/design/journal/185.md#L151)).
+For a two-App observation, the host uses `aos-livraison-cdeust` under the
+[target's C-11 identity contract](https://github.com/cdeust/architect-os/blob/2b881b0023375e9171b39c4c50a51476d85ab6ea/docs/design/journal/213.md#L8-L13).
+It opens a [non-draft PR](https://github.com/cdeust/architect-os/blob/2b881b0023375e9171b39c4c50a51476d85ab6ea/tools/deliver/src/domain/ports.ts#L158)
+from this repository into `main`. The two producers take the head H from GitHub,
+not a repository variable. Only [pull_request.opened](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)
+starts this bounded observation; a push to the bootstrap draft does not. Keep
+the PR and base fixed while observing. Only `aos-verdict-cdeust` publishes
+the named check. A PR opened by an operator cannot prove delivery by the App.
 
 - **C-12.** The PR entry calls this witness's
   [reusable workflow](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)
@@ -63,8 +69,11 @@ review run can record a block: only **approval** can qualify for an App check.
 
 1. **Verify the two witness receipts** accepts only `pr` and `head` on the witness's own
    `main`. It reads GitHub metadata, not PR files. It requires a unique successful
-   run for each role, a single first attempt for this one-shot experiment and exact
-   PR/head/base associations. It never searches for an older successful verdict.
+   run for each role and exact PR/head/base associations. Each receipt must
+   bind the current attempt of its own run, in both subject and signed invocation.
+   Those attempt numbers need not be equal or start at one for this observation.
+   An additional run for either role is ambiguous, not a choice between verdicts.
+   The witness neither starts a retry nor searches for an older success.
 2. The Gate v1 subject signs the head, not the tested base. The witness therefore
    requires that the [signed source digest](https://github.com/sigstore/fulcio/blob/main/pkg/identity/github/principal.go)
    of the gate match GitHub's [current test merge](https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request)
@@ -104,59 +113,44 @@ managed settings and publisher. `CLAUDE.md` is the witness's own compliance bar.
 The two embedded receipt writers match the pinned workflow sources. Production
 credentials, kernel changes, PR comment permissions and merge code are not copied.
 
-## Owner-controlled prerequisites, not changes made by this PR
+## From this draft to one observation
 
-Before opening an observation PR, the owner must independently verify:
+**Draft switch, not an App requirement.** This PR does not change settings or
+activate the experiment. `AOS_WITNESS_ENABLED` defaults to off. It must equal
+`true` for the experiment to run. When active, each eligible new PR opening
+can start a review. There is no separate SHA allowlist. Keep the experiment
+off outside an authorized observation window.
 
-1. These exact workflows and trusted files have been reviewed and installed on
-   the witness's default branch `main`. No competing tag named `main`. Actions,
-   GitHub-hosted Ubuntu and macOS runners, attestation and verification must
-   be available. The reviewer checks native subprocess isolation on Ubuntu
-   without changing kernel policy. Failure stops before a model call.
-2. The PR author has GitHub's `OWNER`, `MEMBER` or `COLLABORATOR` association.
-   In particular, do not assume the delivery App qualifies. If it does not,
-   the real delivery-identity observation is still outstanding. Do not relax
-   the budget or substitute a PR from a different identity as proof.
-3. Federation is authorized specifically for the witness review workflow on
-   `main`, and the account has model capacity. The existing federation
-   identifiers are required by the [pinned action configuration](.github/workflows/claude-review.yml).
-   No fallback provider or token. Missing configuration, a provider refusal,
-   exhausted quota or missing result cannot produce approval.
-4. App and environment prerequisites below are independently confirmed. Only
-   after that does the owner opt in with repository variables
-   `AOS_WITNESS_ENABLED=true` and `AOS_WITNESS_HEAD_SHA` set to the exact
-   lowercase 40-hex commit **before opening** a new PR. They are configuration,
-   not substitutes for signatures. A new observation needs a new opt-in SHA.
+**Producer contract.** The trusted files and workflows must be on the witness's
+own `main`. The review budget reads GitHub's `author_association` itself. Its
+[trusted set](scripts/ci_review_runs.py#L55-L62) is evaluated [here](scripts/ci_review_runs.py#L157-L175),
+not configured by the operator. This is a review policy, not an App permission.
+[§232](https://github.com/cdeust/architect-os/blob/2b881b0023375e9171b39c4c50a51476d85ab6ea/docs/design/journal/232.md#L66)
+leaves the actual value returned for an App to observation. No refusal is inferred.
+The review requires native subprocess isolation on its runner and the
+[existing federated review path](.github/workflows/claude-review.yml) for this
+workflow on `main` with available model capacity. No model result means no approval.
 
-An operator must separately confirm the installation of `aos-verdict-cdeust`
-on this repository with its existing Checks permission. The proposed protected
-environment `aos-verdict` must be restricted to the branch `main` only, not tags.
-Its private configuration is managed by the owner, not by a PR. It uses
-`AOS_VERDICT_APP_ID` (numeric App ID), `AOS_VERDICT_INSTALLATION_ID`
-(a separate value) and the environment-only secret slot `AOS_VERDICT_PRIVATE_KEY`.
-No key belongs in an issue, a PR, a log or this repository. The pinned action
-accepts the numeric App ID; its documented preferred input for future upgrades is
-the client ID. Do not equate any of these identifiers.
+**Emitter contract.** Dispatch the consumer on witness `main` with the PR number and
+H only after both signed receipts exist. The protected `aos-verdict` environment
+is for the `main` branch only. Its workflow interface uses `AOS_VERDICT_APP_ID`,
+`AOS_VERDICT_INSTALLATION_ID` and the environment-only secret slot
+`AOS_VERDICT_PRIVATE_KEY`. It never uses the delivery identity. Neither App needs
+additional permissions for this workflow. No key belongs in a log, PR or checkout.
 
-Publication stays off unless the repository owner separately enables
-`AOS_WITNESS_ENABLED` with the exact string `true` after validating the environment.
-A skipped job is not the named check. An executed workflow is not evidence that
-the check is required. Only the owner can bind the
-[required check to the App](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-status-checks-to-pass-before-merging).
-If GitHub cannot select the source with existing permissions, stop. Do not use
-"Any source", add permissions or change a production rule as part of this test.
+**Forge contract.** A skipped job is not the named check. The owner-controlled
+[required check must name the verdict App as source](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-status-checks-to-pass-before-merging).
+A published check by itself does not prove that the branch rule requires it.
 
 ## Evidence still owed
 
-After separate approval and installation, collect both signed receipts on a
-bootstrap PR and dispatch the consumer on main with that exact PR and head.
-Use the authentic check to identify the source. On **another** fresh PR with the rule in
-effect, record GitHub's block for the specifically missing check. After both real
-receipts exist, dispatch the workflow on `main` with that PR number and its exact,
-unchanged head SHA. Record the two producer links, dispatch, App check URL, ID and
-binding, the current source-bound rule and GitHub's merge eligibility on that same
-head. No merge is performed. This does not establish a completed merge, the
-other witness observations, or any protection on a production repository.
+For the same PR and head H, record the C-11 delivery evidence, the source-bound
+rule, GitHub's block specifically for the missing check, both signed producer
+receipts, the dispatch, the verdict App check URL, ID and binding, then GitHub's
+merge eligibility. If an initial check is needed to register the expected
+source, that bootstrap observation does not establish enforcement. Record
+enforcement separately under the active rule. The workflow never merges;
+eligibility is not a completed merge or a result for a production repository.
 
 This is a one-shot witness, not a continuously updated verdict. GitHub checks are
 commit-scoped, not PR-scoped. A later change of PR, head, base, run or attempt

@@ -27,23 +27,22 @@ jobs:
       pr: ${{ steps.count.outputs.pr }}
       skip: ${{ steps.count.outputs.skip }}
     steps:
-      - name: Accept only a successful request for the opted-in head from this repository
+      - name: Require a successful request for this repository and the head GitHub observed
         env:
           ELIGIBLE: >-
             ${{ github.repository == 'cdeust/aos-witness'
              && github.event_name == 'workflow_run' && github.ref == 'refs/heads/main'
              && github.workflow_ref == 'cdeust/aos-witness/.github/workflows/claude-review.yml@refs/heads/main'
-             && github.run_attempt == 1 && github.event.workflow_run.run_attempt == 1
              && github.event.workflow_run.event == 'pull_request'
              && github.event.workflow_run.path == '.github/workflows/claude-review-request.yml'
              && github.event.workflow_run.head_repository.full_name == github.repository
              && github.event.workflow_run.conclusion == 'success' }}
           ENABLED: ${{ vars.AOS_WITNESS_ENABLED }}
-          EXPECTED: ${{ vars.AOS_WITNESS_HEAD_SHA }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          test "$ELIGIBLE" = true && test "$ENABLED" = true &&
-            test -n "$EXPECTED" && test "$EXPECTED" = "$HEAD_SHA"
+          test "$ELIGIBLE" = true || exit 1
+          test "$ENABLED" = true || exit 1
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
       - name: Checkout the default branch's commit of this run
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,7 +62,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ENABLED: ${{ vars.AOS_WITNESS_ENABLED }}
-          EXPECTED: ${{ vars.AOS_WITNESS_HEAD_SHA }}
           PR: ${{ steps.count.outputs.pr }}
           SKIP: ${{ steps.count.outputs.skip }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
@@ -86,14 +84,17 @@ jobs:
       input_cut: ${{ steps.diff.outputs.cut }}
       input_refused: ${{ steps.diff.outputs.refused }}
     steps:
-      - name: Require configured federation before preparing a session
+      - name: Require an active experiment and configured federation before preparing a session
         env:
+          ENABLED: ${{ vars.AOS_WITNESS_ENABLED }}
           CONFIGURED: >-
             ${{ secrets.CLAUDE_REVIEW_FEDERATION_RULE_ID != ''
              && secrets.ANTHROPIC_ORGANIZATION_ID != ''
              && secrets.CLAUDE_REVIEW_SERVICE_ACCOUNT_ID != ''
              && secrets.CLAUDE_REVIEW_WORKSPACE_ID != '' }}
-        run: test "$CONFIGURED" = true
+        run: |
+          test "$ENABLED" = true || exit 1
+          test "$CONFIGURED" = true || exit 1
       - name: Read only the trusted revision of main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -196,7 +197,6 @@ jobs:
         id: publish
         env:
           ENABLED: ${{ vars.AOS_WITNESS_ENABLED }}
-          EXPECTED: ${{ vars.AOS_WITNESS_HEAD_SHA }}
           REVIEW: ${{ needs.review.outputs.review }}
           INPUT_COMPLETE: ${{ needs.review.outputs.input_complete }}
           INPUT_CUT: ${{ needs.review.outputs.input_cut }}
@@ -222,6 +222,10 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - name: Require an active witness in this signing attempt
+        env:
+          ENABLED: ${{ vars.AOS_WITNESS_ENABLED }}
+        run: test "$ENABLED" = true || exit 1
       - name: Write the receipt
         id: write
         timeout-minutes: 2

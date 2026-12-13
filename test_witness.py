@@ -56,6 +56,7 @@ class Witness(unittest.TestCase):
         repo = {"full_name": w.REPO}
         self.parents = [M, H]
         self.source = {"gate": S, "review": M}
+        self.invocation = {"gate": 1, "review": 1}
         self.pr = dict(
             merge_commit_sha=S,
             number=7,
@@ -217,7 +218,7 @@ class Witness(unittest.TestCase):
             if name == "gate"
             else "refs/heads/main",
             subjectAlternativeName=identity,
-            runInvocationURI=f"https://github.com/{w.REPO}/actions/runs/{run}/attempts/1",
+            runInvocationURI=f"https://github.com/{w.REPO}/actions/runs/{run}/attempts/{self.invocation[name]}",
         )
         statement = dict(predicateType=predicate_type, predicate=self.predicates[name])
         self.verified.append(name)
@@ -327,8 +328,38 @@ class Witness(unittest.TestCase):
         self.pr["base"]["sha"] = "4" * 40
         self.held()
 
-    def test_attempt_changed(self):
+    def test_attempt_changed_during_verification(self):
+        self.change = lambda: self.r.update(run_attempt=2)
+        self.held()
+
+    def test_stale_review_invocation(self):
         self.r["run_attempt"] = 2
+        self.subjects["review"]["run_attempt"] = 2
+        self.predicates["review"]["run_attempt"] = 2
+        self.held()
+
+    def test_stale_gate_invocation(self):
+        self.g["run_attempt"] = 2
+        self.subjects["gate"]["run_attempt"] = 2
+        self.predicates["gate"]["run_attempt"] = 2
+        self.held()
+
+    def test_stale_signed_tally(self):
+        self.r["run_attempt"] = 2
+        self.invocation["review"] = 2
+        self.subjects["review"]["run_attempt"] = 2
+        self.held()
+
+    def test_duplicate_review_is_not_selected(self):
+        self.reviews.append(dict(self.r, id=62))
+        self.held()
+
+    def test_invalid_attempt_is_not_a_number(self):
+        self.r["run_attempt"] = True
+        self.held()
+
+    def test_dispatch_must_match_current_sha(self):
+        os.environ["HEAD"] = "6" * 40
         self.held()
 
     def test_other_pr(self):

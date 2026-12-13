@@ -19,22 +19,22 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - name: Require an opted-in fresh same-repository head on main
+      - name: Require a same-repository delivery into main while the witness is active
         env:
           ELIGIBLE: >-
             ${{ github.repository == 'cdeust/aos-witness'
              && github.event_name == 'pull_request' && github.event.action == 'opened'
-             && github.run_attempt == 1 && github.event.pull_request.draft == false
+             && github.event.pull_request.draft == false
              && github.event.pull_request.base.repo.full_name == github.repository
              && github.event.pull_request.base.ref == 'main'
              && github.event.pull_request.head.repo.full_name == github.repository
              && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number) }}
           ENABLED: ${{ vars.AOS_WITNESS_ENABLED }}
-          EXPECTED: ${{ vars.AOS_WITNESS_HEAD_SHA }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          test "$ELIGIBLE" = true && test "$ENABLED" = true &&
-            test -n "$EXPECTED" && test "$EXPECTED" = "$HEAD_SHA"
+          test "$ELIGIBLE" = true || exit 1
+          test "$ENABLED" = true || exit 1
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
 
   gate-linux:
     name: gate-linux
@@ -117,6 +117,10 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - name: Require an active witness in this signing attempt
+        env:
+          ENABLED: ${{ vars.AOS_WITNESS_ENABLED }}
+        run: test "$ENABLED" = true || exit 1
       - name: Write the receipt
         env:
           PULL_REQUEST_HEAD: ${{ github.event.pull_request.head.sha }}

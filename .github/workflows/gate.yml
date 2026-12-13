@@ -1,6 +1,6 @@
 name: gate
 
-# A single new PR per owner-selected head. Updates require a new observation.
+# Observe a delivery from its opening, not an update to this bootstrap draft.
 on:
   pull_request:
     branches: [main]

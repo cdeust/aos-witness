@@ -152,8 +152,9 @@ def source_runs(api, t):
             "Run belongs to another repository",
         )
         integer(run["id"])
-        # One-shot witness; a repeat needs a new, independently reviewed commit.
-        c.require(integer(run["run_attempt"]) == 1, "A rerun is not a fresh witness")
+        # The canonical readers bind each current attempt in the signed subject
+        # and the certificate invocation; a previous attempt is not evidence.
+        integer(run["run_attempt"])
     c.require(gate["id"] != review["id"], "Distinct producers required")
     return gate, review
 

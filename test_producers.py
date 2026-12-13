@@ -30,7 +30,6 @@ class Producers(unittest.TestCase):
         self.env = dict(
             PR="7",
             HEAD_SHA=tw.H,
-            EXPECTED=tw.H,
             ENABLED="true",
             GITHUB_SHA=tw.M,
             GITHUB_REF="refs/heads/main",
@@ -89,7 +88,7 @@ class Producers(unittest.TestCase):
                 GITHUB_SHA=tw.S,
                 PULL_REQUEST_HEAD=tw.H,
                 GITHUB_RUN_ID="51",
-                GITHUB_RUN_ATTEMPT="1",
+                GITHUB_RUN_ATTEMPT=str(self.f.g["run_attempt"]),
                 LINUX_RESULT=linux,
                 MACOS_RESULT=macos,
             ),
@@ -102,7 +101,7 @@ class Producers(unittest.TestCase):
             dict(
                 GITHUB_REPOSITORY=tw.w.REPO,
                 GITHUB_RUN_ID="61",
-                GITHUB_RUN_ATTEMPT="1",
+                GITHUB_RUN_ATTEMPT=self.env["GITHUB_RUN_ATTEMPT"],
                 PR="7",
                 HEAD_SHA=tw.H,
                 **{k.upper(): v for k, v in fields.items()},
@@ -142,6 +141,45 @@ class Producers(unittest.TestCase):
         self.assertEqual(len(self.f.posts), 1)
         self.assertEqual(self.f.posts[0]["head_sha"], tw.H)
         self.assertEqual(self.f.verified, ["gate", "review"] * 2)
+
+    def test_current_attempts_bound_separately_and_in_full(self):
+        self.f.g["run_attempt"] = 2
+        self.f.r["run_attempt"] = 3
+        self.env["GITHUB_RUN_ATTEMPT"] = "3"
+        self.f.invocation = {"gate": 2, "review": 3}
+        for job in self.f.gate_jobs:
+            job["run_attempt"] = 2
+        self.pair()
+        self.assertEqual(self.f.subjects["gate"]["run_attempt"], 2)
+        self.assertEqual(self.f.subjects["review"]["run_attempt"], 3)
+        self.f.decide()
+        self.f.publish()
+        self.assertEqual(len(self.f.posts), 1)
+        self.assertEqual(self.f.posts[0]["head_sha"], tw.H)
+
+    def test_no_predeclared_head_or_attempt_in_any_entry(self):
+        for name in (
+            "gate-run.yml",
+            "claude-review-request.yml",
+            "claude-review.yml",
+            "verdict.yml",
+        ):
+            path = WORKFLOWS / name
+            workflow = path.read_text()
+            with self.subTest(path=path):
+                self.assertNotIn("AOS_WITNESS_HEAD_SHA", workflow)
+                self.assertNotIn("run_attempt == 1", workflow)
+                self.assertIn("vars.AOS_WITNESS_ENABLED", workflow)
+                self.assertIn('test "$ENABLED" = true || exit 1', workflow)
+
+    def test_review_session_checks_its_own_activation(self):
+        workflow = (WORKFLOWS / "claude-review.yml").read_text()
+        review = workflow.split("\n  review:\n", 1)[1].split(
+            "uses: anthropics/claude-code-action@", 1
+        )[0]
+        self.assertIn("vars.AOS_WITNESS_ENABLED", review)
+        self.assertIn('test "$ENABLED" = true || exit 1', review)
+        self.assertIn('test "$CONFIGURED" = true || exit 1', review)
 
     def test_incomplete_platform_evidence(self):
         self.pair(macos="failure")
@@ -186,14 +224,14 @@ class Producers(unittest.TestCase):
             self.decision()
         self.assertFalse(Path(self.env["GITHUB_OUTPUT"]).exists())
 
-    def test_requires_trusted_opted_in_context(self):
+    def test_requires_trusted_active_context(self):
         for key, value in (
-            ("GITHUB_RUN_ATTEMPT", "2"),
+            ("GITHUB_RUN_ATTEMPT", "0"),
+            ("GITHUB_RUN_ATTEMPT", "1.5"),
             ("GITHUB_REF", "refs/heads/sample"),
             ("GITHUB_WORKFLOW_REF", ""),
             ("GITHUB_EVENT_NAME", "pull_request"),
             ("GITHUB_REPOSITORY", "other/repository"),
-            ("EXPECTED", tw.M),
             ("ENABLED", ""),
             ("GITHUB_SHA", "4" * 40),
             ("HEAD_SHA", tw.M),
@@ -275,7 +313,7 @@ class Producers(unittest.TestCase):
         self.assertIn(
             "          set -eu\n"
             '          test "$CONFIGURED" = true || exit 1\n'
-            '          test "$EXPECTED" = "$HEAD" || exit 1\n'
+            '          test "$ENABLED" = true || exit 1\n'
             '          [[ "$APP_ID" =~ ^[1-9][0-9]{0,18}$ ]] || exit 1\n'
             '          [[ "$INSTALLATION" =~ ^[1-9][0-9]{0,18}$ ]] || exit 1\n',
             preflight,
@@ -287,6 +325,7 @@ class Producers(unittest.TestCase):
             signer = workflow.split(
                 "\n  sign:\n" if name == "gate-run.yml" else "\n  attest:\n", 1
             )[1]
+            self.assertIn('test "$ENABLED" = true || exit 1', signer)
             self.assertIn("id-token: write", signer)
             self.assertIn("attestations: write", signer)
             self.assertIn("create-storage-record: false", signer)
