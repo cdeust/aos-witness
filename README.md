@@ -1,22 +1,63 @@
 # aos-witness
 
-A witness repository for Architect OS. **C-5b is not demonstrated yet.** This draft
-adds a manually dispatched consumer of two real GitHub attestations and an App
-check. It neither manufactures the inputs nor merges a pull request.
+A single-head witness for the **verdict and forge integration** in Architect OS.
+It does not run the Architect OS product Gate. **C-5b is not demonstrated yet.**
+This branch contains both producers and a manually dispatched consumer. They
+are not activated by this change. Nothing here merges a pull request.
 
-## What must already be true
+```mermaid
+flowchart TD
+    P[Fresh owner-selected PR head] --> G[gate.yml]
+    P --> Q[Claude review request]
+    G --> R[gate-run.yml from main]
+    R --> L[Linux: native witness tests on test merge]
+    R --> M[macOS: native witness tests on test merge]
+    L --> S[Sign C-12: no checkout]
+    M --> S
+    Q --> B[workflow_run on main: budget and complete input]
+    B --> V[Federated read-only review]
+    V --> D[Guarded verdict on main: no model or comment]
+    D --> A[Sign C-5a: no checkout]
+    S --> T[Manual dispatch on main: verify both]
+    A --> T
+    T --> U[Recheck binding in protected environment]
+    U --> C[App check on PR head and readback]
+```
 
-- A same-repository, open, non-draft PR targets `main`. Use a fresh head SHA, not a
-  re-run or a previously judged head. Freeze the witness while recording the result.
-- The witness itself has produced a successful `gate.yml` run on this pull request.
-  Its reusable `gate-run.yml@refs/heads/main` has signed the C-12 receipt for both
-  `gate-linux` and `gate-macos`. The reviewed SHA is the PR head, not its merge ref.
-- The witness itself has produced a `claude-review.yml` workflow run from the same
-  revision of `main` as the dispatch. The run names the head, publishes one
-  unambiguous approval step and signs a matching C-5a verdict for that PR and head.
-  A Codex count is not a second approval. No comment is a receipt.
-- These **producer workflows are not installed by this PR**. There is deliberately
-  no passing stand-in. Receipts for another repository or another signer cannot qualify.
+## Two producers, two independent receipts
+
+The owner selects **one fresh head** before a new, open, non-draft, same-repo
+PR targeting `main`. Only [pull_request.opened](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)
+starts the observation. A push to an existing PR, a new attempt or a transition
+out of draft is not a new experiment. Freeze the PR and base for its duration.
+
+- **C-12.** The PR entry calls this witness's
+  [reusable workflow](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)
+  `gate-run.yml@main` without secrets or inputs. Both read-only jobs validate the
+  actual test merge and its ordered parents, refuse changes to the test harness
+  or policy, and run both Python suites on that merge with a clean environment.
+  These are this repository's tests on Linux and macOS, **not** Architect OS's
+  Cucumber/Stryker suites. Only the separate signer sees both job results. It
+  reads no checkout or artifact. The two caller jobs require the signed run and
+  true native job successes, not just a successful caller.
+- **C-5a.** The permissionless request starts the review via
+  [workflow_run](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run)
+  on the witness's own `main`. The request cannot supply a review. The canonical
+  budget re-reads GitHub's unique trusted PR and requires the same head, then
+  the trusted writer supplies the complete PR as data and policy from main.
+  A partial or refused input stops before a model call. The reviewer has read
+  tools only, no PR write or attestation scope. It must return a structured
+  answer. A different job reconfirms the PR and runs the canonical schema,
+  guard, verdict and count code. It discards the rendered comment instead of
+  posting it. An explicit block or any blocker is a block. Only the final
+  no-checkout signer attests the decision and tally. The Codex count is
+  informational, not another approval.
+
+Neither signer has a repository write token; only the signers request
+`attestations: write` and OIDC for [actions/attest](https://github.com/actions/attest/tree/1e69f48acb82d1966a394da916b4c1698aa569d6).
+The model job separately requests OIDC for federation. Signing failure is fatal.
+The witness never accepts an unsigned or merely observed result. A successful
+review run can record a block: only **approval** can qualify for an App check.
 
 ## Decision and emission are separate
 
@@ -57,7 +98,36 @@ in `receipts.py` come directly from the
 under its MIT license. We call the strict reader functions directly, **not** the
 observation, fallback or merge paths. No upstream repository is fetched at runtime.
 
+The 16 review support files listed by `verify_origin.py` are unmodified from
+that same MIT source, including the review budget, input writer, rubrics, policy,
+managed settings and publisher. `CLAUDE.md` is the witness's own compliance bar.
+The two embedded receipt writers match the pinned workflow sources. Production
+credentials, kernel changes, PR comment permissions and merge code are not copied.
+
 ## Owner-controlled prerequisites, not changes made by this PR
+
+Before opening an observation PR, the owner must independently verify:
+
+1. These exact workflows and trusted files have been reviewed and installed on
+   the witness's default branch `main`. No competing tag named `main`. Actions,
+   GitHub-hosted Ubuntu and macOS runners, attestation and verification must
+   be available. The reviewer checks native subprocess isolation on Ubuntu
+   without changing kernel policy. Failure stops before a model call.
+2. The PR author has GitHub's `OWNER`, `MEMBER` or `COLLABORATOR` association.
+   In particular, do not assume the delivery App qualifies. If it does not,
+   the real delivery-identity observation is still outstanding. Do not relax
+   the budget or substitute a PR from a different identity as proof.
+3. Federation is authorized specifically for the witness review workflow on
+   `main`, and the account has model capacity. The existing federation
+   identifiers are required by the [pinned action configuration](.github/workflows/claude-review.yml).
+   No fallback provider or token. Missing configuration, a provider refusal,
+   exhausted quota or missing result cannot produce approval.
+4. App and environment prerequisites below are independently confirmed. Only
+   after that does the owner opt in with repository variables
+   `AOS_WITNESS_ENABLED=true` and `AOS_WITNESS_HEAD_SHA` set to the exact
+   lowercase 40-hex commit **before opening** a new PR. They are configuration,
+   not substitutes for signatures. A new observation needs a new opt-in SHA.
+
 
 An operator must separately confirm the installation of `aos-verdict-cdeust`
 on this repository with its existing Checks permission. The proposed protected
@@ -79,8 +149,9 @@ If GitHub cannot select the source with existing permissions, stop. Do not use
 
 ## Evidence still owed
 
-After separate approval and installation, first identify the source using an
-authentic check on a bootstrap head. On **another** fresh PR with the rule in
+After separate approval and installation, collect both signed receipts on a
+bootstrap PR and dispatch the consumer on main with that exact PR and head.
+Use the authentic check to identify the source. On **another** fresh PR with the rule in
 effect, record GitHub's block for the specifically missing check. After both real
 receipts exist, dispatch the workflow on `main` with that PR number and its exact,
 unchanged head SHA. Record the two producer links, dispatch, App check URL, ID and
@@ -100,12 +171,13 @@ From this checkout, using Python 3.11+:
 
 ```sh
 env -i PATH="$PATH" python3 -B -E -s test_witness.py
+env -i PATH="$PATH" python3 -B -E -s test_producers.py
 python3 -I -B verify_origin.py /path/to/architect-os-at-2b881b00
-actionlint .github/workflows/verdict.yml
+actionlint .github/workflows/*.yml
 ```
 
-The Python tests execute both script entry points against disposable local CLI
-responses. They require no credentials and make no network calls. They do not
+The offline suites exercise both writers, the decision scripts and the App
+entry point against disposable local CLI responses and synthetic review data. They require no credentials and make no network calls. They do not
 perform cryptography, establish App installation, call a provider or publish a
-check. The origin comparison is an offline AST comparison against the pinned
-workflow file, not execution of its contents.
+check. The origin comparison checks the 31 definitions by AST and the review files
+and writer bodies by content, without running anything from the reference tree.

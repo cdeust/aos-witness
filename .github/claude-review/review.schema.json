@@ -1,0 +1,29 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "summary", "blockers", "notes"],
+  "properties": {
+    "verdict": { "enum": ["approve", "block"] },
+    "summary": { "type": "string", "minLength": 1, "maxLength": 4000 },
+    "blockers": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "line", "title", "description"],
+        "properties": {
+          "file": { "type": "string", "minLength": 1, "maxLength": 300 },
+          "line": { "type": "integer", "minimum": 1 },
+          "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "description": { "type": "string", "minLength": 1, "maxLength": 4000 }
+        }
+      }
+    },
+    "notes": {
+      "type": "array",
+      "maxItems": 3,
+      "items": { "type": "string", "minLength": 1, "maxLength": 500 }
+    }
+  }
+}

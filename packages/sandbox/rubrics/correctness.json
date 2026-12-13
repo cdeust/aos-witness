@@ -1,0 +1,18 @@
+{
+  "dimension": "correctness",
+  "title": "Defects",
+  "purpose": "Find what the changed lines do wrong when they run: a defect is reported only with the scenario of the worktree that fails because of it.",
+  "questions": [
+    "For each changed function, which input of its domain gives a wrong result, a throw where a named failure is due, or no answer?",
+    "Which boundary is off by one: an empty list, the first and the last element, a limit reached exactly, a value one past it?",
+    "Which error path loses the cause, swallows a failure, or leaves a resource open, a process running, a file half written?",
+    "Which concurrent or repeated call breaks it: two at once, the same call twice, a call after a stop?",
+    "Which promise is not awaited, which value is read before it is set, which comparison mixes types or units?",
+    "Which existing scenario of the worktree exercises the defect and fails because of it: name its file, the line of its title and the step that fails."
+  ],
+  "levels": ["correctness", "proposal"],
+  "out_of_scope": [
+    "A rule of the repository or a security floor: the dimensions conformity and security report them.",
+    "A defect for which no scenario of the worktree fails: put what would show it in not_checked."
+  ]
+}

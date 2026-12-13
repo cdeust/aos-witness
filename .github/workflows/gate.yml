@@ -1,0 +1,44 @@
+name: gate
+
+# A single new PR per owner-selected head. Updates require a new observation.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  gate:
+    name: gate
+    uses: cdeust/aos-witness/.github/workflows/gate-run.yml@main
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+
+  gate-linux:
+    name: gate-linux
+    runs-on: ubuntu-24.04
+    needs: gate
+    if: always()
+    timeout-minutes: 5
+    steps:
+      - name: Require Linux and the signed receipt
+        env:
+          RESULT: ${{ needs.gate.result }}
+          VERDICT: ${{ needs.gate.outputs.linux }}
+        run: test "$RESULT" = success && test "$VERDICT" = success
+
+  gate-macos:
+    name: gate-macos
+    runs-on: ubuntu-24.04
+    needs: gate
+    if: always()
+    timeout-minutes: 5
+    steps:
+      - name: Require macOS and the signed receipt
+        env:
+          RESULT: ${{ needs.gate.result }}
+          VERDICT: ${{ needs.gate.outputs.macos }}
+        run: test "$RESULT" = success && test "$VERDICT" = success

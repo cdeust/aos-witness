@@ -1,0 +1,28 @@
+name: Claude review request
+
+# The only payload the trusted main workflow accepts is GitHub's head metadata.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  request:
+    name: Claude review request
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require an opted-in non-draft witness
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ELIGIBLE: >-
+            ${{ github.repository == 'cdeust/aos-witness'
+             && github.event.pull_request.head.repo.full_name == github.repository
+             && github.event.pull_request.draft == false && github.run_attempt == 1 }}
+          ENABLED: ${{ vars.AOS_WITNESS_ENABLED }}
+          EXPECTED: ${{ vars.AOS_WITNESS_HEAD_SHA }}
+        run: |
+          test "$ELIGIBLE" = true && test "$ENABLED" = true &&
+            test -n "$EXPECTED" && test "$EXPECTED" = "$HEAD_SHA"

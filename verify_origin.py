@@ -1,7 +1,7 @@
 """Verify the vendored receipt functions against a local, pinned Architect OS checkout."""
 
 import ast
-import hashlib
+from hashlib import sha256
 from pathlib import Path
 import sys
 import textwrap
@@ -21,7 +21,7 @@ review_subject _count _verdict_of_receipt read_review_receipt
 
 def extract(workflows):
     raw = (Path(workflows) / PATH).read_bytes()
-    if hashlib.sha256(raw).hexdigest() != DIGEST:
+    if sha256(raw).hexdigest() != DIGEST:
         raise SystemExit(
             f"Wrong source digest. Expected cdeust/architect-os@{PIN}:{PATH}"
         )
@@ -37,7 +37,50 @@ def extract(workflows):
     return [nodes[n] for n in NAMES], src
 
 
+# Files copied verbatim under the same MIT license, never from a pull request.
+VENDORED = (
+    ".github/claude-review/comment-guard.py",
+    ".github/claude-review/credential-shapes.json",
+    ".github/claude-review/managed-settings.json",
+    ".github/claude-review/publish.py",
+    ".github/claude-review/receipt.py",
+    ".github/claude-review/review.schema.json",
+    ".github/claude-security-review/publish.py",
+    ".github/claude/model.py",
+    ".github/claude/models.json",
+    "REVIEW.md",
+    "packages/sandbox/rubrics/conformity.json",
+    "packages/sandbox/rubrics/correctness.json",
+    "packages/sandbox/rubrics/security.json",
+    "scripts/ci_review_budget.py",
+    "scripts/ci_review_input.py",
+    "scripts/ci_review_runs.py",
+)
+WRITERS = {
+    ".github/workflows/gate-run.yml": "9b52b92e0b3aeedb92789ff6a70687da5900177a39d2dfb0e04250a18b46151c",
+    ".github/workflows/claude-review.yml": "8f0888611ed054d426871a5a577ef642f9b3cd79d3d01adbcc2339ce533a2846",
+}
+
+
+def writer(text):
+    return textwrap.dedent(
+        text.split("<<'RECEIPT'\n")[1].split("\n          RECEIPT")[0]
+    )
+
+
 def check(workflows):
+    here = Path(__file__).parent
+    for name in VENDORED:
+        if (here / name).read_bytes() != (Path(workflows) / name).read_bytes():
+            raise SystemExit(f"Vendored file differs: {name}")
+    print(f"{len(VENDORED)} files match the pinned review policy and implementation")
+    for name, digest in WRITERS.items():
+        raw = (Path(workflows) / name).read_bytes()
+        if sha256(raw).hexdigest() != digest or writer(raw.decode()) != writer(
+            (here / name).read_text()
+        ):
+            raise SystemExit(f"Unverified receipt writer: {name}")
+    print(f"{len(WRITERS)} receipt writers match {PIN}")
     expected, _ = extract(workflows)
     local = ast.parse(Path(__file__).with_name("receipts.py").read_text())
     actual = [n for n in local.body if not isinstance(n, (ast.ImportFrom, ast.Import))]

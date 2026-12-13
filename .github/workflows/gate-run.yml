@@ -1,0 +1,162 @@
+# Repository-specific native tests; the signed C-12 contract is unchanged.
+# No caller inputs or secrets. Only the no-checkout signer gets write scopes.
+name: gate-run
+
+on:
+  workflow_call:
+    outputs:
+      linux:
+        description: The result of the job gate-linux of this run, as GitHub records it
+        value: ${{ jobs.sign.outputs.linux }}
+      macos:
+        description: The result of the job gate-macos of this run, as GitHub records it
+        value: ${{ jobs.sign.outputs.macos }}
+
+permissions: {}
+
+jobs:
+  admit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require an opted-in fresh same-repository head on main
+        env:
+          ELIGIBLE: >-
+            ${{ github.repository == 'cdeust/aos-witness'
+             && github.event_name == 'pull_request' && github.event.action == 'opened'
+             && github.run_attempt == 1 && github.event.pull_request.draft == false
+             && github.event.pull_request.base.repo.full_name == github.repository
+             && github.event.pull_request.base.ref == 'main'
+             && github.event.pull_request.head.repo.full_name == github.repository
+             && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number) }}
+          ENABLED: ${{ vars.AOS_WITNESS_ENABLED }}
+          EXPECTED: ${{ vars.AOS_WITNESS_HEAD_SHA }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$ELIGIBLE" = true && test "$ENABLED" = true &&
+            test -n "$EXPECTED" && test "$EXPECTED" = "$HEAD_SHA"
+
+  gate-linux:
+    name: gate-linux
+    needs: admit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Read the test merge without leaving git credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Require the exact test merge and unmodified test harness
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$BASE $HEAD_SHA"
+          git diff --exit-code --no-ext-diff --no-textconv --quiet "$BASE" HEAD -- \
+            .github scripts packages REVIEW.md CLAUDE.md 'test_*.py' verify_origin.py
+      - name: Select Python for the native witness suite
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Run both offline suites on the test merge
+        run: |
+          set -eu
+          env -i PATH="$PATH" python3 -B -E -s test_witness.py
+          env -i PATH="$PATH" python3 -B -E -s test_producers.py
+
+  gate-macos:
+    name: gate-macos
+    needs: admit
+    runs-on: macos-26
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Read the test merge without leaving git credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Require the exact test merge and unmodified test harness
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$BASE $HEAD_SHA"
+          git diff --exit-code --no-ext-diff --no-textconv --quiet "$BASE" HEAD -- \
+            .github scripts packages REVIEW.md CLAUDE.md 'test_*.py' verify_origin.py
+      - name: Select Python for the native witness suite
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Run both offline suites on the test merge
+        run: |
+          set -eu
+          env -i PATH="$PATH" python3 -B -E -s test_witness.py
+          env -i PATH="$PATH" python3 -B -E -s test_producers.py
+
+  sign:
+    name: sign
+    needs: [admit, gate-linux, gate-macos]
+    outputs:
+      linux: ${{ needs.gate-linux.result }}
+      macos: ${{ needs.gate-macos.result }}
+    if: ${{ !cancelled() && needs.admit.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - name: Write the receipt
+        env:
+          PULL_REQUEST_HEAD: ${{ github.event.pull_request.head.sha }}
+          LINUX_RESULT: ${{ needs.gate-linux.result }}
+          MACOS_RESULT: ${{ needs.gate-macos.result }}
+        run: |
+          python3 - "$RUNNER_TEMP/gate-receipt.json" <<'RECEIPT'
+          import json, os, re, sys
+
+          event = os.environ["GITHUB_EVENT_NAME"]
+          # The head the run judged, as the run itself is recorded (`head_sha` of the run): the head of the pull
+          # request, whose merge commit the jobs checked out, or the commit pushed or dispatched.
+          heads = {
+              "pull_request": os.environ["PULL_REQUEST_HEAD"],
+              "push": os.environ["GITHUB_SHA"],
+              "workflow_dispatch": os.environ["GITHUB_SHA"],
+          }
+          if event not in heads:
+              sys.exit("no receipt for the event " + event)
+          if not re.fullmatch(r"[0-9a-f]{40}", heads[event]):
+              sys.exit("the head of the run is not a full commit SHA")
+          receipt = {
+              "repository": os.environ["GITHUB_REPOSITORY"],
+              "event": event,
+              "head_sha": heads[event],
+              "run_id": int(os.environ["GITHUB_RUN_ID"]),
+              "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+              "jobs": {"gate-linux": os.environ["LINUX_RESULT"], "gate-macos": os.environ["MACOS_RESULT"]},
+          }
+          with open(sys.argv[1], "w", encoding="utf-8") as out:
+              out.write(json.dumps(receipt, sort_keys=True, separators=(",", ":")))
+          RECEIPT
+
+      - name: Attest the receipt
+        id: attest
+        timeout-minutes: 5
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/gate-receipt.json
+          predicate-type: https://github.com/cdeust/architect-os/gate-receipt/v1
+          predicate-path: ${{ runner.temp }}/gate-receipt.json
+          # A storage record describes a published artifact; a receipt is not one.
+          create-storage-record: false

@@ -1,0 +1,17 @@
+{
+  "dimension": "conformity",
+  "title": "Conformity to the brief and to the rules",
+  "purpose": "Confront the change with what was approved and written: the brief and its acceptance criteria, the bar of CLAUDE.md as committed, and the written decisions of the design.",
+  "questions": [
+    "Does the change do what the brief asks, all of it and nothing else, and does each acceptance criterion hold on lines you can quote?",
+    "Which item of the section What the review must refuse of CLAUDE.md, read by git show HEAD:CLAUDE.md, does the change break?",
+    "Does every new or changed brick arrive with its scenarios, a contract for each port, and an end-to-end case when it is on the path of a call?",
+    "Is a behaviour written in code where a descriptive file could carry it, or a descriptive file left without its load-and-schema scenario?",
+    "Which written decision of docs/design does the change contradict, and which document, diagram or README text does it leave stale?"
+  ],
+  "levels": ["rule", "contradiction", "proposal"],
+  "out_of_scope": [
+    "A defect of behaviour that a scenario shows: the dimension correctness reports it.",
+    "A breach of a boundary of trust: the dimension security reports it."
+  ]
+}

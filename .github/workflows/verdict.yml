@@ -34,6 +34,12 @@ jobs:
     outputs:
       binding: ${{ steps.evidence.outputs.binding }}
     steps:
+      - name: Require opt-in for this exact head before verifying
+        env:
+          ENABLED: ${{ vars.AOS_WITNESS_ENABLED }}
+          EXPECTED: ${{ vars.AOS_WITNESS_HEAD_SHA }}
+        run: |
+          test "$ENABLED" = true && test -n "$EXPECTED" && test "$EXPECTED" = "$HEAD"
       - name: Read only the dispatched main revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,6 +66,16 @@ jobs:
       contents: read
       pull-requests: read
     steps:
+      - name: Require protected App configuration before any App action
+        env:
+          EXPECTED: ${{ vars.AOS_WITNESS_HEAD_SHA }}
+          APP_ID: ${{ vars.AOS_VERDICT_APP_ID }}
+          INSTALLATION: ${{ vars.AOS_VERDICT_INSTALLATION_ID }}
+          CONFIGURED: ${{ secrets.AOS_VERDICT_PRIVATE_KEY != '' }}
+        run: |
+          test "$CONFIGURED" = true && test "$EXPECTED" = "$HEAD"
+          [[ "$APP_ID" =~ ^[1-9][0-9]{0,18}$ ]]
+          [[ "$INSTALLATION" =~ ^[1-9][0-9]{0,18}$ ]]
       - name: Use only the same dispatched main revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

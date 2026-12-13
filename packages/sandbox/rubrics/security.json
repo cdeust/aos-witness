@@ -1,0 +1,18 @@
+{
+  "dimension": "security",
+  "title": "Security",
+  "purpose": "Find what lets data or an actor cross a boundary of trust through the changed lines, by STRIDE: spoofing, tampering, repudiation, information disclosure, denial of service, elevation of privilege.",
+  "questions": [
+    "Which value that a session, the worktree, the network or a client wrote reaches a path, a command, a query, a header or a prompt without being validated against a closed schema?",
+    "Which secret, token or credential can reach a sandbox, a log, a record, a file of the repository, a test or the output of a command?",
+    "Which path of the change can be made to leave its root: an absolute path, a segment .., a link, a case that the disk does not distinguish, a name that git interprets?",
+    "Which process is started with an environment, a working directory or arguments it did not choose itself, or outside the port that launches every process?",
+    "Which input has no bound on its size, its count or its duration, so that one request exhausts memory, disk or time?",
+    "Which refusal fails open: an error caught and ignored, a default that allows, a check made on another value than the one used?"
+  ],
+  "levels": ["correctness", "rule", "proposal"],
+  "out_of_scope": [
+    "A functional defect with no consequence on a boundary of trust: the dimension correctness reports it.",
+    "A preference of style or of structure."
+  ]
+}
