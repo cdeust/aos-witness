@@ -16,6 +16,7 @@ import witness as w
 
 H = "1" * 40
 M = "2" * 40
+S = "8" * 40
 
 
 def offline(event, args):
@@ -53,7 +54,10 @@ class Witness(unittest.TestCase):
         self.enterContext(patch("subprocess.run", side_effect=self.cli))
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
         repo = {"full_name": w.REPO}
+        self.parents = [M, H]
+        self.source = {"gate": S, "review": M}
         self.pr = dict(
+            merge_commit_sha=S,
             number=7,
             state="open",
             title="Nominal",
@@ -160,6 +164,8 @@ class Witness(unittest.TestCase):
     def metadata(self, path):
         if path == "/pulls/7":
             return self.pr
+        if path == f"/git/commits/{S}":
+            return dict(sha=S, parents=[dict(sha=x) for x in self.parents])
         if path == "/actions/workflows/gate.yml/runs":
             return page("workflow_runs", self.gates)
         if path == "/actions/workflows/claude-review.yml/runs":
@@ -205,6 +211,11 @@ class Witness(unittest.TestCase):
         )
         self.assertIn("--deny-self-hosted-runners", args)
         cert = dict(
+            sourceRepositoryDigest=self.source[name],
+            sourceRepositoryURI="https://github.com/cdeust/aos-witness",
+            sourceRepositoryRef="refs/pull/7/merge"
+            if name == "gate"
+            else "refs/heads/main",
             subjectAlternativeName=identity,
             runInvocationURI=f"https://github.com/{w.REPO}/actions/runs/{run}/attempts/1",
         )
@@ -278,6 +289,30 @@ class Witness(unittest.TestCase):
 
     def test_hold(self):
         self.pr["labels"] = [{"name": "hold"}]
+        self.held()
+
+    def test_previous_merge_source(self):
+        self.source["gate"] = "5" * 40
+        self.held()
+
+    def test_previous_review_source(self):
+        self.source["review"] = "6" * 40
+        self.held()
+
+    def test_prior_base(self):
+        self.parents[0] = "4" * 40
+        self.held()
+
+    def test_prior_head(self):
+        self.parents[1] = "3" * 40
+        self.held()
+
+    def test_pending_synthesis(self):
+        self.pr["merge_commit_sha"] = None
+        self.held()
+
+    def test_changed_synthesis(self):
+        self.change = lambda: self.pr.update(merge_commit_sha="3" * 40)
         self.held()
 
     def test_new_head(self):

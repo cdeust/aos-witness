@@ -167,8 +167,44 @@ def verify_one(path, identity, kind=c.RECEIPT_PREDICATE):
     return result
 
 
-def assess(api, t, verify=verify_one):
+def certified_sources(t, synthesis):
+    """Match the signed source, separate from the signing workflow's identity.
+
+    Fulcio: github/principal.go binds repository, sha, ref as
+    sourceRepositoryURI, sourceRepositoryDigest, sourceRepositoryRef.
+    """
+
+    def verified(path, identity, kind=c.RECEIPT_PREDICATE):
+        answers = verify_one(path, identity, kind)
+        cert = answers[0]["verificationResult"]["signature"]["certificate"]
+        source, ref = (
+            (synthesis, f"refs/pull/{t.pr}/merge")
+            if kind == c.RECEIPT_PREDICATE
+            else (t.main, "refs/heads/main")
+        )
+        c.require(
+            cert.get("sourceRepositoryURI") == f"https://github.com/{REPO}"
+            and cert.get("sourceRepositoryDigest") == source
+            and cert.get("sourceRepositoryRef") == ref,
+            "Attestation is not for the expected source revision",
+        )
+        return answers
+
+    return verified
+
+
+def assess(api, t):
     pr = current(api, t)
+    # The v1 gate subject signs the PR head, not the tested base. The signed
+    # source commit of the pull_request run must be the current test merge.
+    synthesis = c.full_sha(pr.get("merge_commit_sha"))
+    merge = api.request("GET", f"{ROOT}/git/commits/{synthesis}")
+    c.require(
+        merge["sha"] == synthesis
+        and [p["sha"] for p in merge["parents"]] == [t.main, t.head],
+        "Test merge parents differ",
+    )
+    verify = certified_sources(t, synthesis)
     gate, review = source_runs(api, t)
     n, associated = c._pull_request(gate, REPO, api)
     c.require(
@@ -190,9 +226,12 @@ def assess(api, t, verify=verify_one):
         ids(source_runs(api, t)) == ids((gate, review)),
         "Runs changed during verification",
     )
-    current(api, t)
+    c.require(
+        current(api, t).get("merge_commit_sha") == synthesis, "Test merge changed"
+    )
     claim = {
         "repository": REPO,
+        "test_merge": synthesis,
         "base": t.main,
         "head": t.head,
         "pr": t.pr,

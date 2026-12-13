@@ -24,14 +24,22 @@ check. It neither manufactures the inputs nor merges a pull request.
    `main`. It reads GitHub metadata, not PR files. It requires a unique successful
    run for each role, a single first attempt for this one-shot experiment and exact
    PR/head/base associations. It never searches for an older successful verdict.
-2. The canonical readers reconstruct both subjects locally and call
+2. The Gate v1 subject signs the head, not the tested base. The witness therefore
+   requires that the [signed source digest](https://github.com/sigstore/fulcio/blob/main/pkg/identity/github/principal.go)
+   of the gate match GitHub's [current test merge](https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request)
+   on `refs/pull/<number>/merge` with exactly two ordered parents (main, head).
+   The review's source must be the main revision. Absent certificate fields,
+   a pending test merge or different parents stop the workflow. The hosted
+   producer must still run the tests on that checkout; a signature alone does not
+   prove the producer's implementation.
+3. The canonical readers reconstruct both subjects locally and call
    [gh attestation verify](https://cli.github.com/manual/gh_attestation_verify)
    with the witness repository, exact workflow identity and issuer, the respective
    predicate types and GitHub-hosted runners only. The workflow fails closed on
    missing or ambiguous evidence. The two jobs must agree on a SHA-256 digest of
-   repository, PR, head, main revision, gate and signed review. This digest is for
+   repository, PR, head, main revision, test merge, gate and signed review. This digest is for
    correlation, not a substitute for either signature.
-3. Only a separate, protected job may publish. It repeats verification from the
+4. Only a separate, protected job may publish. It repeats verification from the
    same immutable workflow revision before using the
    [pinned GitHub App action](https://github.com/actions/create-github-app-token/tree/f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc)
    for the witness only. The job token is read-only. Only the App receives
