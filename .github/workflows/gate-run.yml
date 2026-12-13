@@ -59,15 +59,14 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git show -s --format=%P HEAD)" = "$BASE $HEAD_SHA"
           git diff --exit-code --no-ext-diff --no-textconv --quiet "$BASE" HEAD -- \
-            .github scripts packages REVIEW.md CLAUDE.md 'test_*.py' verify_origin.py
+            .github scripts packages REVIEW.md CLAUDE.md 'test_*.py' verify_origin.py review_decision.py
       - name: Select Python for the native witness suite
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
-      - name: Run both offline suites on the test merge
+      - name: Exercise the two producers offline on the test merge
         run: |
           set -eu
-          env -i PATH="$PATH" python3 -B -E -s test_witness.py
           env -i PATH="$PATH" python3 -B -E -s test_producers.py
 
   gate-macos:
@@ -93,15 +92,14 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git show -s --format=%P HEAD)" = "$BASE $HEAD_SHA"
           git diff --exit-code --no-ext-diff --no-textconv --quiet "$BASE" HEAD -- \
-            .github scripts packages REVIEW.md CLAUDE.md 'test_*.py' verify_origin.py
+            .github scripts packages REVIEW.md CLAUDE.md 'test_*.py' verify_origin.py review_decision.py
       - name: Select Python for the native witness suite
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
-      - name: Run both offline suites on the test merge
+      - name: Exercise the two producers offline on the test merge
         run: |
           set -eu
-          env -i PATH="$PATH" python3 -B -E -s test_witness.py
           env -i PATH="$PATH" python3 -B -E -s test_producers.py
 
   sign:

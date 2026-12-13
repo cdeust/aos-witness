@@ -1,9 +1,9 @@
 # aos-witness
 
 Small, one-shot integration witness, not the Architect OS application. Run
-`python3 -B -E -s test_witness.py` and `python3 -B -E -s test_producers.py`
-offline, from the checkout root with Python 3.11+. See README for the pinned
-source comparison. Never run real actions from a local test.
+`python3 -B -E -s test_producers.py` offline from the checkout root with
+Python 3.11+. See README for the pinned source comparison and local-only
+compatibility test. Never run real actions from a local test.
 
 ## What the review must refuse
 

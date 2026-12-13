@@ -1,31 +1,38 @@
-"""Run the actual script entry points against disposable local CLI records only."""
+"""Offline compatibility against the pinned Architect OS resolver, never a runtime consumer."""
 
 import contextlib
-from hashlib import sha256
-from urllib.parse import parse_qs
 import io
 import json
 import os
-from pathlib import Path
-import runpy
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
+from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import parse_qs
 
-import witness as w
+import test_producers as producer
+from review_decision import REPO
+from verify_origin import DIGEST, PATH, check, pinned
+
+ROOT = "/repos/" + REPO
 
 H = "1" * 40
 M = "2" * 40
 S = "8" * 40
 
 
-def offline(event, args):
-    if event.startswith(
-        ("socket.", "subprocess.", "os.system", "os.exec", "os.spawn", "os.posix_spawn")
-    ):
-        raise RuntimeError("The test is offline")
+class Boundary(Exception):
+    """Stop when the real resolver reaches the exact merge request. No write."""
+
+
+def code(source):
+    check(source)
+    raw = pinned(source, PATH, DIGEST)
+    body = raw.decode().split("<<'PY'\n", 1)[1].split("\n          PY", 1)[0]
+    return compile(textwrap.dedent(body), PATH, "exec")
 
 
 def page(name, rows):
@@ -38,11 +45,10 @@ class Witness(unittest.TestCase):
         self.addCleanup(d.cleanup)
         self.out = Path(d.name) / "output"
         env = dict(
-            GITHUB_REPOSITORY=w.REPO,
+            GITHUB_REPOSITORY=REPO,
             GITHUB_REF="refs/heads/main",
             GITHUB_SHA=M,
-            GITHUB_WORKFLOW_REF=w.SOURCE,
-            GITHUB_EVENT_NAME="workflow_dispatch",
+            GITHUB_EVENT_NAME="workflow_run",
             GITHUB_RUN_ID="90",
             PR="7",
             HEAD=H,
@@ -51,9 +57,7 @@ class Witness(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, env, clear=True))
         self.enterContext(patch("subprocess.run", side_effect=self.cli))
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
-        repo = {"full_name": w.REPO}
-        self.parents = [M, H]
-        self.source = {"gate": S, "review": M}
+        repo = {"full_name": REPO}
         self.invocation = {"gate": 1, "review": 1}
         self.pr = dict(
             merge_commit_sha=S,
@@ -111,7 +115,7 @@ class Witness(unittest.TestCase):
         self.vote = {"name": "Verdict approve", "conclusion": "success"}
         self.subjects = {
             "gate": dict(
-                repository=w.REPO,
+                repository=REPO,
                 event="pull_request",
                 head_sha=H,
                 run_id=51,
@@ -119,7 +123,7 @@ class Witness(unittest.TestCase):
                 jobs={"gate-linux": "success", "gate-macos": "success"},
             ),
             "review": dict(
-                repository=w.REPO, pull_request=7, head_sha=H, run_id=61, run_attempt=1
+                repository=REPO, pull_request=7, head_sha=H, run_id=61, run_attempt=1
             ),
         }
         self.predicates = {
@@ -137,32 +141,22 @@ class Witness(unittest.TestCase):
         self.job_queries = []
         self.observed = {}
         self.verified = []
-        self.change = None
+        self.ns = {"__name__": "resolver_scenario"}
+        exec(RESOLVER, self.ns)
+        self.ns.update(RECEIPT_ENFORCED=True, VERDICT_ENFORCED=True)
+        self.wake = self.r
 
     def cli(self, argv, **kw):
         self.assertEqual(argv[0], "gh")
         self.assertTrue(kw["capture_output"])
         self.assertGreater(kw["timeout"], 0)
-        if argv[1:3] == ["attestation", "verify"]:
-            result = self.attestation(argv)
-        else:
-            self.assertEqual(
-                argv[:5], ["gh", "api", "--hostname", "github.com", "--method"]
-            )
-            method, query = argv[5:7]
-            self.assertTrue(query.startswith(w.ROOT + "/"))
-            path = query[len(w.ROOT) :].split("?")[0]
-            self.assertEqual(method, "GET")
-            self.assertEqual(argv[7:], [])
-            self.queries.append(query)
-            result = self.metadata(path, parse_qs(query.partition("?")[2]))
-        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(result).encode())
+        self.assertEqual(argv[1:3], ["attestation", "verify"])
+        result = self.attestation(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(result))
 
     def metadata(self, path, params):
         if path == "/pulls/7":
             return self.pr
-        if path == f"/git/commits/{S}":
-            return dict(sha=S, parents=[dict(sha=x) for x in self.parents])
         if path == "/actions/workflows/gate.yml/runs":
             self.assertEqual(params["head_sha"], [H])
             self.assertEqual(params["event"], ["pull_request"])
@@ -212,28 +206,21 @@ class Witness(unittest.TestCase):
             if name == "gate"
             else ("claude-review", "review-verdict", 61)
         )
-        identity = f"https://github.com/{w.REPO}/.github/workflows/{workflow}.yml@refs/heads/main"
+        identity = f"https://github.com/{REPO}/.github/workflows/{workflow}.yml@refs/heads/main"
         predicate_type = f"https://github.com/cdeust/architect-os/{kind}/v1"
         self.assertEqual(arg("--cert-identity"), identity)
         self.assertEqual(arg("--predicate-type"), predicate_type)
-        self.assertEqual(arg("--repo"), w.REPO)
+        self.assertEqual(arg("--repo"), REPO)
         self.assertEqual(
             arg("--cert-oidc-issuer"), "https://token.actions.githubusercontent.com"
         )
         self.assertIn("--deny-self-hosted-runners", args)
         cert = dict(
-            sourceRepositoryDigest=self.source[name],
-            sourceRepositoryURI="https://github.com/cdeust/aos-witness",
-            sourceRepositoryRef="refs/pull/7/merge"
-            if name == "gate"
-            else "refs/heads/main",
             subjectAlternativeName=identity,
-            runInvocationURI=f"https://github.com/{w.REPO}/actions/runs/{run}/attempts/{self.invocation[name]}",
+            runInvocationURI=f"https://github.com/{REPO}/actions/runs/{run}/attempts/{self.invocation[name]}",
         )
         statement = dict(predicateType=predicate_type, predicate=self.predicates[name])
         self.verified.append(name)
-        if self.change and name == "gate":
-            self.change()
         return [
             dict(
                 verificationResult=dict(
@@ -243,48 +230,67 @@ class Witness(unittest.TestCase):
         ] * self.answers[name]
 
     def read(self):
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            runpy.run_path("witness.py", run_name="__main__")
+        # Both selectors, both receipt readers, pagination, and the decision are
+        # executed from the one pinned, unmodified workflow body. Simulate only
+        # GitHub records and the command's returned attestations.
+        case = self
+
+        class Local:
+            records = case.ns["GitHub"].records
+
+            def request(self, method, query, body=None):
+                if method == "PUT":
+                    case.assertEqual(query, ROOT + "/pulls/7/merge")
+                    case.assertEqual(body, {"sha": H, "merge_method": "squash"})
+                    raise Boundary()
+                case.assertEqual(method, "GET")
+                case.assertTrue(query.startswith(ROOT + "/"))
+                case.queries.append(query)
+                return case.metadata(
+                    query[len(ROOT) :].split("?")[0], parse_qs(query.partition("?")[2])
+                )
+
+        event = {"repository": {"full_name": REPO}, "workflow_run": self.wake}
+        self.ns["resolve"](event, REPO, Local())
+        self.fail("resolver returned past the test boundary")
+
+    def reaches_boundary(self):
+        with self.assertRaises(Boundary):
+            self.read()
         self.assertFalse(self.out.exists())
-        self.assertIn("Read-only observation", buf.getvalue())
-        seen = json.loads(buf.getvalue().splitlines()[-1])
-        digest = seen.pop("sha256")
-        self.assertEqual(
-            digest,
-            sha256(
-                json.dumps(seen, sort_keys=True, separators=(",", ":")).encode()
-            ).hexdigest(),
-        )
-        return seen
 
     def held(self):
-        with self.assertRaises(SystemExit) as stopped:
+        with self.assertRaises(self.ns["PostMergeError"]):
             self.read()
-        self.assertIsInstance(stopped.exception.__context__, w.c.PostMergeError)
         self.assertFalse(self.out.exists())
 
-    def test_nominal_no_publication_or_output(self):
-        seen = self.read()
-        self.assertEqual(self.verified, ["review", "gate"] * 2)
-        self.assertEqual(
-            seen,
-            dict(
-                repository=w.REPO,
-                base=M,
-                head=H,
-                test_merge=S,
-                pr=7,
-                gate=self.subjects["gate"],
-                review=self.predicates["review"],
-            ),
-        )
-        self.assertTrue(self.queries)
-        self.assertFalse(any("check-runs" in q or "/merge" in q for q in self.queries))
+    def test_exact_writer_bytes_for_both_wakes(self):
+        p = producer.Producers()
+        self.addCleanup(p.doCleanups)
+        p.setUp()
+        p.gate_attempt = 2
+        p.env["GITHUB_RUN_ATTEMPT"] = "3"
+        p.pair()
+        self.subjects, self.predicates = p.subjects, p.predicates
+        self.g["run_attempt"] = 2
+        self.r["run_attempt"] = 3
+        self.invocation = {"gate": 2, "review": 3}
+        for job in self.gate_jobs:
+            job["run_attempt"] = 2
+        for event in (self.g, self.r):
+            self.wake = event
+            self.reaches_boundary()
+        self.assertEqual(self.verified, ["gate", "review"] * 2)
+
+    def test_observation_is_separate(self):
+        self.ns.update(RECEIPT_ENFORCED=False, VERDICT_ENFORCED=False)
+        self.answers = {"gate": 0, "review": 0}
+        self.reaches_boundary()
+        self.assertEqual(self.verified, ["gate", "review"])
 
     def test_unique_pr_association_by_commit(self):
         self.g["pull_requests"] = []
-        self.assertEqual(self.read()["pr"], 7)
+        self.reaches_boundary()
 
     def test_missing_creation_time(self):
         self.pr.pop("created_at")
@@ -297,7 +303,7 @@ class Witness(unittest.TestCase):
 
     def test_creation_boundary_is_inclusive(self):
         self.r["created_at"] = self.pr["created_at"]
-        self.assertEqual(self.read()["review"]["run_id"], 61)
+        self.reaches_boundary()
 
     def test_latest_decisive_review_across_pages_and_newest_successful_gate(self):
         ignored = "PR Review sample " + "3" * 40
@@ -316,10 +322,9 @@ class Witness(unittest.TestCase):
             dict(self.g, id=52, conclusion="failure"),
             self.g,
         ]
-        seen = self.read()
-        self.assertEqual((seen["gate"]["run_id"], seen["review"]["run_id"]), (51, 61))
-        self.assertEqual(self.job_queries, [62, 60, 61] * 2)
-        self.assertEqual(self.verified, ["review", "gate"] * 2)
+        self.reaches_boundary()
+        self.assertEqual(self.job_queries, [62, 60, 61])
+        self.assertEqual(self.verified, ["gate", "review"])
 
     def test_latest_signed_block_cannot_be_replaced_by_earlier_approval(self):
         self.reviews.append(dict(self.r, id=60))
@@ -327,22 +332,23 @@ class Witness(unittest.TestCase):
         self.vote["name"] = "Verdict block"
         self.predicates["review"]["verdict"] = "block"
         self.held()
-        self.assertEqual(self.verified, ["review"])
+        self.assertEqual(self.verified, ["gate", "review"])
 
     def test_latest_missing_signature_is_not_an_invitation_to_search(self):
         self.reviews.insert(0, dict(self.r, id=60))
         self.votes[60] = dict(self.vote)
         self.answers["review"] = 0
         self.held()
-        self.assertEqual(self.verified, ["review"])
+        self.assertEqual(self.verified, ["gate", "review"])
 
     def test_latest_gate_missing_signature_has_no_fallback(self):
         self.gates.append(dict(self.g, id=50))
         self.answers["gate"] = 0
         self.held()
-        self.assertEqual(self.verified, ["review", "gate"])
+        self.assertEqual(self.verified, ["gate"])
 
     def test_old_head_and_non_main_review_do_not_count(self):
+        self.wake = self.g
         self.reviews = [
             dict(self.r, id=62, head_branch="sample"),
             dict(self.r, id=63, display_title="PR Review sample " + "3" * 40),
@@ -350,33 +356,14 @@ class Witness(unittest.TestCase):
         self.held()
         self.assertFalse(self.job_queries)
 
-    def test_changed_evidence_between_reads_is_not_reported(self):
-        self.change = lambda: self.predicates["review"]["severity"].update(note=2)
-        self.held()
-        self.assertEqual(self.verified, ["review", "gate"] * 2)
-
-    def test_unrelated_event_never_impersonates_an_observation(self):
-        os.environ["GITHUB_EVENT_NAME"] = "workflow_run"
-        self.held()
-        self.assertFalse(self.queries)
-
     def test_same_id_with_new_gate_attempt_is_not_a_stable_read(self):
         self.observed[51] = dict(self.g, run_attempt=2)
         self.held()
 
-    def test_same_id_with_new_review_attempt_is_not_a_stable_read(self):
-        self.observed[61] = dict(self.r, run_attempt=2)
-        self.held()
-
-    def test_new_verdict_during_read_prevents_reporting(self):
-        self.change = lambda: self.vote.update(name="Verdict block")
-        self.held()
-
     def test_unrelated_review_record_cannot_be_a_separate_authority(self):
         self.reviews.append(dict(self.r, id=62, event="pull_request"))
-        seen = self.read()
-        self.assertEqual(self.job_queries, [61, 61])
-        self.assertEqual(seen["review"]["run_id"], 61)
+        self.reaches_boundary()
+        self.assertEqual(self.job_queries, [61])
 
     def test_missing_gate(self):
         self.answers["gate"] = 0
@@ -386,17 +373,8 @@ class Witness(unittest.TestCase):
         self.answers["review"] = 0
         self.held()
 
-    def test_duplicated_receipt(self):
-        self.answers["review"] = 2
-        self.held()
-
-    def test_no_producers(self):
+    def test_review_wakes_without_gate(self):
         self.gates.clear()
-        self.reviews.clear()
-        self.held()
-
-    def test_duplicate_gate_run_id(self):
-        self.gates.append(dict(self.g))
         self.held()
 
     def test_draft(self):
@@ -405,49 +383,6 @@ class Witness(unittest.TestCase):
 
     def test_hold(self):
         self.pr["labels"] = [{"name": "hold"}]
-        self.held()
-
-    def test_previous_merge_source(self):
-        self.source["gate"] = "5" * 40
-        self.held()
-
-    def test_previous_review_source(self):
-        self.source["review"] = "6" * 40
-        self.held()
-
-    def test_prior_base(self):
-        self.parents[0] = "4" * 40
-        self.held()
-
-    def test_prior_head(self):
-        self.parents[1] = "3" * 40
-        self.held()
-
-    def test_pending_synthesis(self):
-        self.pr["merge_commit_sha"] = None
-        self.held()
-
-    def test_changed_synthesis(self):
-        self.change = lambda: self.pr.update(merge_commit_sha="3" * 40)
-        self.held()
-
-    def test_new_head(self):
-        self.change = lambda: self.pr["head"].update(sha="3" * 40)
-        self.held()
-
-    def test_new_review(self):
-        self.change = lambda: self.r.update(conclusion="failure")
-        self.held()
-
-    def test_new_main(self):
-        self.pr["base"]["sha"] = "4" * 40
-        self.held()
-
-    def test_attempt_changed_during_verification(self):
-        self.change = lambda: (
-            self.g.update(run_attempt=2),
-            self.subjects["gate"].update(run_attempt=2),
-        )
         self.held()
 
     def test_stale_review_invocation(self):
@@ -468,16 +403,8 @@ class Witness(unittest.TestCase):
         self.subjects["review"]["run_attempt"] = 2
         self.held()
 
-    def test_duplicate_review_is_not_selected(self):
-        self.reviews.append(dict(self.r))
-        self.held()
-
     def test_invalid_attempt_is_not_a_number(self):
         self.r["run_attempt"] = True
-        self.held()
-
-    def test_dispatch_must_match_current_sha(self):
-        os.environ["HEAD"] = "6" * 40
         self.held()
 
     def test_other_pr(self):
@@ -500,22 +427,24 @@ class Witness(unittest.TestCase):
         self.gate_jobs[0]["conclusion"] = "skipped"
         self.held()
 
-    def test_no_publication_path_in_the_observer(self):
-        root = Path(__file__).parent
-        text = (root / ".github/workflows/verdict.yml").read_text()
-        self.assertNotIn(": write", text)
-        self.assertNotIn("secrets.", text)
-        self.assertNotIn("environment:", text)
-        self.assertNotIn("create-github-app-token", text)
-        self.assertNotIn("outputs:", text)
-        self.assertFalse((root / "publish.py").exists())
-        self.assertNotIn("publish.py", text)
-        self.assertNotIn("workflow_run:", text)
-        self.assertIn("workflow_dispatch:", text)
-        self.assertIn("python3 -B -E -s witness.py", text)
-        self.assertIn("ref: ${{ github.sha }}", text)
+    def test_new_head(self):
+        self.pr["head"]["sha"] = "4" * 40
+        self.held()
+
+    def test_gate_wakes_without_review(self):
+        self.wake = self.g
+        self.reviews.clear()
+        self.held()
+        self.assertEqual(self.verified, ["gate"])
+
+    def test_export_matches_trusted_checkout(self):
+        check(SOURCE)
 
 
 if __name__ == "__main__":
-    sys.addaudithook(offline)
+    if len(sys.argv) != 2:
+        raise SystemExit("test_witness.py AOS_CHECKOUT")
+    SOURCE = Path(sys.argv.pop())
+    sys.addaudithook(producer.offline)
+    RESOLVER = code(SOURCE)
     unittest.main(verbosity=2)

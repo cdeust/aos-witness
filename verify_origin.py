@@ -1,109 +1,93 @@
-"""Verify the vendored receipt functions against a local, pinned Architect OS checkout."""
+"""Build and check only the producer exports from a pinned, offline Architect OS tree."""
 
-import ast
-from hashlib import sha256
-from pathlib import Path
 import sys
 import textwrap
+from hashlib import sha256
+from pathlib import Path
 
 PIN = "2b881b0023375e9171b39c4c50a51476d85ab6ea"
 DIGEST = "855f14a07463f17071ea8145c32b76bb8f83bfd177738f0fd7ba0a4498652318"
 PATH = ".github/workflows/pipeline-after-merge.yml"
-NAMES = """
-PostMergeError require full_sha _validate_run _validate_jobs _pr_identity
-RECEIPT_SIGNER RECEIPT_REF RECEIPT_PREDICATE RECEIPT_ISSUER RECEIPT_JOBS RECEIPT_TIMEOUT_S
-receipt_subject verify_receipt gh_attestation_verify _effective_jobs
-REVIEW_PATH REVIEW_EVENT REVIEW_BRANCH REVIEW_TITLE VERDICT_JOB VERDICT_STEPS
-_reviewed_head _pull_request _verdict_of VERDICT_PREDICATE VERDICT_FIELDS
-review_subject _count _verdict_of_receipt read_review_receipt _pipeline_of_review
-""".split()
-
-
-def extract(workflows):
-    raw = (Path(workflows) / PATH).read_bytes()
-    if sha256(raw).hexdigest() != DIGEST:
-        raise SystemExit(
-            f"Wrong source digest. Expected cdeust/architect-os@{PIN}:{PATH}"
-        )
-    src = textwrap.dedent(
-        raw.decode().split("<<'PY'\n", 1)[1].split("\n          PY", 1)[0]
-    )
-    nodes = {}
-    for node in ast.parse(src).body:
-        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
-            nodes[node.name] = node
-        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
-            nodes[node.targets[0].id] = node
-    return [nodes[n] for n in NAMES], src
-
-
-# Files copied verbatim under the same MIT license, never from a pull request.
-VENDORED = (
-    ".github/claude-review/comment-guard.py",
-    ".github/claude-review/credential-shapes.json",
-    ".github/claude-review/managed-settings.json",
-    ".github/claude-review/publish.py",
-    ".github/claude-review/receipt.py",
-    ".github/claude-review/review.schema.json",
-    ".github/claude-security-review/publish.py",
-    ".github/claude/model.py",
-    ".github/claude/models.json",
-    "REVIEW.md",
-    "packages/sandbox/rubrics/conformity.json",
-    "packages/sandbox/rubrics/correctness.json",
-    "packages/sandbox/rubrics/security.json",
-    "scripts/ci_review_budget.py",
-    "scripts/ci_review_input.py",
-    "scripts/ci_review_runs.py",
-)
+PRODUCERS = {
+    ".github/claude-review/comment-guard.py": "1243f244a820c2755276ae9bc70278daa924c7b3fc81fff1c5079c1f5154fbc8",
+    ".github/claude-review/credential-shapes.json": "34b8c048fd1eed83c981a4a49df3f9358a5f8b34f810294ad9a22a95398a1523",
+    ".github/claude-review/managed-settings.json": "0df902e083a08850520ff58cf27d854ff6efb408bf51a6d591900ef249f73d05",
+    ".github/claude-review/publish.py": "962fc407dc6c9c98344b4206fabdc394e355059dcf8361922b89a6646be73e1e",
+    ".github/claude-review/receipt.py": "0d726c04ed0b54795a3adbf2557f6006eadf5faa45dc82747c935ee9f8b6d7c0",
+    ".github/claude-review/review.schema.json": "3b080736fe0e8172b24f87044037cdcb7f676334e941871ce343402f51ba9a24",
+    ".github/claude-security-review/publish.py": "037d99ba9c97bef117b4de984f9c5883fc4da099ba2707fb423d9cdf4868c20a",
+    ".github/claude/model.py": "799ca8e8cf873602259bd87a5e8107c45b188d2e17fd7c6debf2d8c255f871db",
+    ".github/claude/models.json": "88f8d7daf22dd86e14dda0094827f376b67109ee184acb378a35a8a26d2deb0e",
+    "REVIEW.md": "154d1d3a322c7f307aadfbb7933da9404609382b808165eb357365ac453875b7",
+    "packages/sandbox/rubrics/conformity.json": "b0742214f602e6ef5efbd924e788f61a88f4e20193fa16fb6f6df3442840d3e4",
+    "packages/sandbox/rubrics/correctness.json": "c3c6ff3d7d62ab5bbd11ccf53a722b4a0fd2fca93bff4196700b4addce6ab8f2",
+    "packages/sandbox/rubrics/security.json": "96efae00f47cd413eff2bb7edef3c6179ac3af49c547416574b64350236ea4d3",
+    "scripts/ci_review_budget.py": "c62add36bae6387c5612ce33912bb7ca0c596e2925738854b737c1d26ad9e507",
+    "scripts/ci_review_input.py": "f1a70641702791f3a9d3752f72ed972c7062187244c870390ce582866dc6ad5a",
+    "scripts/ci_review_runs.py": "e793a559b9716719331a565170db5c7c4003b1901ae14730938d6b5a39ec3be6",
+}
 WRITERS = {
     ".github/workflows/gate-run.yml": "9b52b92e0b3aeedb92789ff6a70687da5900177a39d2dfb0e04250a18b46151c",
     ".github/workflows/claude-review.yml": "8f0888611ed054d426871a5a577ef642f9b3cd79d3d01adbcc2339ce533a2846",
 }
 
 
+WRITER_BODIES = {
+    ".github/workflows/gate-run.yml": "9c026c8db101ddb8f805778481f5f24e25f066ffdd44d0180c58bde6e941f7ee",
+    ".github/workflows/claude-review.yml": "9591008db11db4f3ad395752b74ba7a0ac7d00ebc0ed5a8b99f3fe42ae59b538",
+}
+
+
+def section(text):
+    start = "<<'RECEIPT'\n"
+    end = "\n          RECEIPT"
+    if text.count(start) != 1 or text.count(end) != 1:
+        raise ValueError("Expected one embedded receipt writer")
+    before, middle = text.split(start)
+    body, after = middle.split(end)
+    return before + start, body, end + after
+
+
 def writer(text):
-    return textwrap.dedent(
-        text.split("<<'RECEIPT'\n")[1].split("\n          RECEIPT")[0]
-    )
+    return textwrap.dedent(section(text)[1])
 
 
-def check(workflows):
-    here = Path(__file__).parent
-    for name in VENDORED:
-        if (here / name).read_bytes() != (Path(workflows) / name).read_bytes():
-            raise SystemExit(f"Vendored file differs: {name}")
-    print(f"{len(VENDORED)} files match the pinned review policy and implementation")
+def pinned(root, name, digest):
+    raw = (Path(root) / name).read_bytes()
+    if sha256(raw).hexdigest() != digest:
+        raise ValueError(f"Expected cdeust/architect-os@{PIN}:{name}")
+    return raw
+
+
+def exports(source):
+    """Regenerate the unchanged files and both inline blocks, not a local resolver."""
+    for name, digest in PRODUCERS.items():
+        yield name, pinned(source, name, digest)
     for name, digest in WRITERS.items():
-        raw = (Path(workflows) / name).read_bytes()
-        if sha256(raw).hexdigest() != digest or writer(raw.decode()) != writer(
-            (here / name).read_text()
-        ):
-            raise SystemExit(f"Unverified receipt writer: {name}")
-    print(f"{len(WRITERS)} receipt writers match {PIN}")
-    expected, src = extract(workflows)
-    local = ast.parse(Path(__file__).with_name("receipts.py").read_text())
-    actual = [n for n in local.body if not isinstance(n, (ast.ImportFrom, ast.Import))]
-    if list(map(ast.dump, actual)) != list(map(ast.dump, expected)):
-        raise SystemExit("Canonical reader differs")
+        skeleton = (Path(__file__).parent / name).read_bytes().decode()
+        before, _, after = section(skeleton)
+        body = section(pinned(source, name, digest).decode())[1]
+        yield name, (before + body + after).encode()
 
-    # The canonical approval function is nested only to bind its strict
-    # receipt reader locally. No global hook, fake event or merge operation.
-    def approval(tree):
-        matches = [
-            n
-            for n in tree
-            if isinstance(n, ast.FunctionDef) and n.name == "_review_approves"
-        ]
-        if len(matches) != 1:
-            raise SystemExit("Expected one canonical approval selector")
-        return ast.dump(matches[0])
 
-    observer = ast.parse((here / "witness.py").read_text())
-    if approval(ast.parse(src).body) != approval(ast.walk(observer)):
-        raise SystemExit("Canonical approval selector differs")
-    print(f"{len(expected) + 1} definitions match {PIN}:{PATH}")
+def check(source):
+    for name, expected in exports(source):
+        if (Path(__file__).parent / name).read_bytes() != expected:
+            raise ValueError(f"Producer export differs: {name}")
 
 
 if __name__ == "__main__":
-    check(sys.argv[1])
+    if len(sys.argv) == 2:
+        check(sys.argv[1])
+        print(f"{len(PRODUCERS)} producer files and {len(WRITERS)} signers match {PIN}")
+    elif len(sys.argv) == 3:
+        # Only a new output directory. Never overwrite this checkout.
+        dest = Path(sys.argv[2])
+        generated = list(exports(sys.argv[1]))
+        dest.mkdir()
+        for name, data in generated:
+            target = dest / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+    else:
+        raise SystemExit("verify_origin.py AOS_CHECKOUT [NEW_EXPORT_DIRECTORY]")

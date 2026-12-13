@@ -1,40 +1,68 @@
 """One C-5a publisher decision from trusted main, without a PR write token."""
 
+import json
 import os
-from pathlib import Path
+import re
 import runpy
 import sys
+from pathlib import Path
 
-import witness as w
+REPO = "cdeust/aos-witness"
+
+
+def require(condition):
+    if not condition:
+        raise ValueError("Witness precondition not met")
 
 
 def confirm():
+    """Confirm this producer's own job and PR; never select a run or read a receipt."""
     env = os.environ
-    source = w.REPO + "/.github/workflows/claude-review.yml@refs/heads/main"
-    w.c.require(
-        env["GITHUB_REPOSITORY"] == w.REPO
+    source = REPO + "/.github/workflows/claude-review.yml@refs/heads/main"
+    require(
+        env["GITHUB_REPOSITORY"] == REPO
         and env["GITHUB_WORKFLOW_REF"] == source
         and env["GITHUB_EVENT_NAME"] == "workflow_run"
         and env["GITHUB_REF"] == "refs/heads/main"
-        and env["ENABLED"] == "true",
-        "Expected an admitted main review",
+        and env["ENABLED"] == "true"
     )
-    w.number(env["GITHUB_RUN_ATTEMPT"])
-    target = w.Target(
-        w.number(env["PR"]),
-        w.c.full_sha(env["HEAD_SHA"]),
-        w.c.full_sha(env["GITHUB_SHA"]),
+    runs = runpy.run_path(str(Path(__file__).parent / "scripts/ci_review_runs.py"))
+    for name in ("PR", "GITHUB_RUN_ATTEMPT"):
+        require(re.fullmatch(r"[1-9][0-9]{0,18}", env[name]))
+    for name in ("GITHUB_SHA", "HEAD_SHA"):
+        require(runs["SHA"].fullmatch(env[name]))
+    pr = json.loads(
+        runs["gh_api"](
+            [
+                "--hostname",
+                "github.com",
+                "--method",
+                "GET",
+                f"/repos/{REPO}/pulls/{env['PR']}",
+            ]
+        )
     )
-    w.current(w.Reader(), target)
+    require(
+        type(pr["number"]) is int
+        and pr["number"] == int(env["PR"])
+        and pr["state"] == "open"
+        and pr["draft"] is False
+        and pr["merged"] is False
+        and pr["head"]["repo"]["full_name"] == pr["base"]["repo"]["full_name"] == REPO
+        and pr["base"]["ref"] == "main"
+        and pr["base"]["sha"] == env["GITHUB_SHA"]
+        and pr["head"]["sha"] == env["HEAD_SHA"]
+        and "do not merge" not in pr["title"].lower()
+        and not any(x["name"].lower() in ("hold", "do-not-merge") for x in pr["labels"])
+    )
 
 
 def decide():
     env = os.environ
-    w.c.require(
+    require(
         env["INPUT_COMPLETE"] == "true"
         and env["INPUT_REFUSED"] == "false"
         and env["INPUT_CUT"] == "",
-        "Review requires a complete input",
     )
     # Use the original publisher including the comment guard; drop the text.
     # No CLI 'post' branch, comment or step summary. The upstream fields
@@ -46,16 +74,15 @@ def decide():
     answer = publish.parse(env["REVIEW"])
     publish.render(answer, env)
     decision = publish.verdict_of(answer, env)
-    w.c.require(
+    require(
         receipt["main"](["fields"], {**env, "VERDICT": decision}) == 0,
-        "No concordant tally",
     )
     publish.write_verdict(decision)
 
 
 if __name__ == "__main__":
     try:
-        w.c.require(sys.argv[1:] in (["current"], ["decide"]), "Unknown review stage")
+        require(sys.argv[1:] in (["current"], ["decide"]))
         confirm()
         if sys.argv[1] == "decide":
             decide()

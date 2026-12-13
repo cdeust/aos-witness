@@ -3,15 +3,29 @@
 import contextlib
 import json
 import os
-from pathlib import Path
 import runpy
 import subprocess
 import sys
+import tempfile
 import unittest
+from hashlib import sha256
+from pathlib import Path
 from unittest.mock import patch
 
-import test_witness as tw
-from verify_origin import writer
+from review_decision import REPO
+from verify_origin import PRODUCERS, WRITER_BODIES, section, writer
+
+H = "1" * 40
+M = "2" * 40
+S = "8" * 40
+
+
+def offline(event, args):
+    if event.startswith(
+        ("socket.", "subprocess.", "os.system", "os.exec", "os.spawn", "os.posix_spawn")
+    ):
+        raise RuntimeError("The test is offline")
+
 
 ROOT = Path(__file__).parent.resolve()
 WORKFLOWS = ROOT / ".github/workflows"
@@ -19,25 +33,36 @@ WORKFLOWS = ROOT / ".github/workflows"
 
 class Producers(unittest.TestCase):
     def setUp(self):
-        # Reuse the consumer's no-network entry points and metadata, not its claims.
-        self.f = tw.Witness()
-        self.addCleanup(self.f.doCleanups)
-        self.f.setUp()
-        self.temp = self.f.out.parent
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.temp = Path(d.name)
+        repo = {"full_name": REPO}
+        self.pr = dict(
+            number=7,
+            state="open",
+            title="Nominal",
+            draft=False,
+            merged=False,
+            labels=[],
+            head=dict(repo=repo, sha=H, ref="sample"),
+            base=dict(repo=repo, ref="main", sha=M),
+        )
+        self.gate_attempt = 1
         self.answer = dict(
             verdict="approve", summary="Read sample", blockers=[], notes=["One"]
         )
         self.env = dict(
+            GITHUB_REPOSITORY=REPO,
             PR="7",
-            HEAD_SHA=tw.H,
+            HEAD_SHA=H,
             ENABLED="true",
-            GITHUB_SHA=tw.M,
+            GITHUB_SHA=M,
             GITHUB_REF="refs/heads/main",
             GITHUB_RUN_ATTEMPT="1",
             GITHUB_EVENT_NAME="workflow_run",
             GITHUB_RUN_ID="61",
             GITHUB_SERVER_URL="https://github.com",
-            GITHUB_WORKFLOW_REF=tw.w.REPO
+            GITHUB_WORKFLOW_REF=REPO
             + "/.github/workflows/claude-review.yml@refs/heads/main",
             INPUT_COMPLETE="true",
             INPUT_CUT="",
@@ -52,7 +77,19 @@ class Producers(unittest.TestCase):
                     args[4], "repos/cdeust/aos-witness/pulls/7/reviews?per_page=100"
                 )
                 return subprocess.CompletedProcess(args, 0, stdout="[[]]")
-            return self.f.cli(args, **kw)
+            self.assertEqual(
+                args,
+                [
+                    "gh",
+                    "api",
+                    "--hostname",
+                    "github.com",
+                    "--method",
+                    "GET",
+                    f"/repos/{REPO}/pulls/7",
+                ],
+            )
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(self.pr))
 
         with (
             patch.dict(os.environ, self.env, REVIEW=json.dumps(self.answer)),
@@ -83,12 +120,12 @@ class Producers(unittest.TestCase):
             "gate-run.yml",
             [str(gate)],
             dict(
-                GITHUB_REPOSITORY=tw.w.REPO,
+                GITHUB_REPOSITORY=REPO,
                 GITHUB_EVENT_NAME="pull_request",
-                GITHUB_SHA=tw.S,
-                PULL_REQUEST_HEAD=tw.H,
+                GITHUB_SHA=S,
+                PULL_REQUEST_HEAD=H,
                 GITHUB_RUN_ID="51",
-                GITHUB_RUN_ATTEMPT=str(self.f.g["run_attempt"]),
+                GITHUB_RUN_ATTEMPT=str(self.gate_attempt),
                 LINUX_RESULT=linux,
                 MACOS_RESULT=macos,
             ),
@@ -99,68 +136,113 @@ class Producers(unittest.TestCase):
             "claude-review.yml",
             [str(self.temp)],
             dict(
-                GITHUB_REPOSITORY=tw.w.REPO,
+                GITHUB_REPOSITORY=REPO,
                 GITHUB_RUN_ID="61",
                 GITHUB_RUN_ATTEMPT=self.env["GITHUB_RUN_ATTEMPT"],
                 PR="7",
-                HEAD_SHA=tw.H,
+                HEAD_SHA=H,
                 **{k.upper(): v for k, v in fields.items()},
             ),
         )
         out = self.temp / "review-receipt.json"
-        self.f.subjects = {
+        self.subjects = {
             "gate": json.loads(gate.read_bytes()),
             "review": json.loads(out.read_bytes()),
         }
-        self.f.predicates = {
-            "gate": self.f.subjects["gate"],
+        self.predicates = {
+            "gate": self.subjects["gate"],
             "review": json.loads((self.temp / "review-verdict.json").read_bytes()),
         }
-        self.f.vote["name"] = "Verdict " + fields["verdict"]
         for key, path in (("gate", gate), ("review", out)):
             self.assertEqual(
                 path.read_bytes(),
                 json.dumps(
-                    self.f.subjects[key], sort_keys=True, separators=(",", ":")
+                    self.subjects[key], sort_keys=True, separators=(",", ":")
                 ).encode(),
             )
         return fields
 
-    def test_paired_writers_to_single_local_observation(self):
+    def test_paired_writers(self):
         fields = self.pair()
         self.assertEqual(
             fields, {"verdict": "approve", "notes": "1", "blockers": "0", "codex": "0"}
         )
-        self.assertEqual(self.f.subjects["gate"]["head_sha"], tw.H)
+        self.assertEqual(self.subjects["gate"]["head_sha"], H)
         self.assertEqual(
-            self.f.predicates["review"]["severity"], {"blocker": 0, "note": 1}
+            self.predicates["review"]["severity"], {"blocker": 0, "note": 1}
         )
-        seen = self.f.read()
-        self.assertEqual(seen["gate"], self.f.subjects["gate"])
-        self.assertEqual(seen["review"], self.f.predicates["review"])
-        self.assertEqual(self.f.verified, ["review", "gate"] * 2)
+        self.assertEqual(self.subjects["review"]["head_sha"], H)
+        self.assertEqual(self.predicates["review"]["pull_request"], 7)
+        self.assertEqual(
+            self.subjects["gate"]["jobs"],
+            {"gate-linux": "success", "gate-macos": "success"},
+        )
 
     def test_current_attempts_bound_separately_and_in_full(self):
-        self.f.g["run_attempt"] = 2
-        self.f.r["run_attempt"] = 3
+        self.gate_attempt = 2
         self.env["GITHUB_RUN_ATTEMPT"] = "3"
-        self.f.invocation = {"gate": 2, "review": 3}
-        for job in self.f.gate_jobs:
-            job["run_attempt"] = 2
         self.pair()
-        self.assertEqual(self.f.subjects["gate"]["run_attempt"], 2)
-        self.assertEqual(self.f.subjects["review"]["run_attempt"], 3)
-        seen = self.f.read()
+        self.assertEqual(self.subjects["gate"]["run_attempt"], 2)
+        self.assertEqual(self.subjects["review"]["run_attempt"], 3)
+        self.assertEqual(self.predicates["review"]["run_attempt"], 3)
+
+    def test_no_local_resolver_or_dispatch(self):
         self.assertEqual(
-            (seen["gate"]["run_attempt"], seen["review"]["run_attempt"]), (2, 3)
+            set(x.name for x in WORKFLOWS.glob("*.yml")),
+            {
+                "gate.yml",
+                "gate-run.yml",
+                "claude-review-request.yml",
+                "claude-review.yml",
+            },
         )
+        for name in ("witness.py", "receipts.py", "publish.py"):
+            self.assertFalse((ROOT / name).exists())
+        for path in WORKFLOWS.glob("*.yml"):
+            text = path.read_text()
+            for word in (
+                "workflow_dispatch:",
+                "checks: write",
+                "statuses: write",
+                "create-github-app-token",
+                "test_witness.py",
+            ):
+                self.assertNotIn(word, text)
+
+    def test_review_exports_match_the_pin(self):
+        for name, expected in PRODUCERS.items():
+            self.assertEqual(
+                sha256((ROOT / name).read_bytes()).hexdigest(), expected, name
+            )
+
+    def test_no_checkout_signers_use_exact_generated_writers(self):
+        for name, expected in WRITER_BODIES.items():
+            body = section((ROOT / name).read_bytes().decode())[1]
+            self.assertEqual(sha256(body.encode()).hexdigest(), expected, name)
+
+    def test_confirm_rejects_another_endpoint_or_hold(self):
+        for changed in (
+            {"number": 8},
+            {"number": True},
+            {"merged": True},
+            {"state": "closed"},
+            {"title": "Do not merge yet"},
+            {"labels": [{"name": "hold"}]},
+            {"base": dict(self.pr["base"], ref="other")},
+            {"head": dict(self.pr["head"], repo={"full_name": "another/repository"})},
+        ):
+            with (
+                self.subTest(changed=changed),
+                patch.dict(self.pr, changed),
+                self.assertRaises(SystemExit),
+            ):
+                self.decision("current")
 
     def test_no_predeclared_head_or_attempt_in_any_entry(self):
         for name in (
             "gate-run.yml",
             "claude-review-request.yml",
             "claude-review.yml",
-            "verdict.yml",
         ):
             path = WORKFLOWS / name
             workflow = path.read_text()
@@ -181,26 +263,23 @@ class Producers(unittest.TestCase):
 
     def test_incomplete_platform_evidence(self):
         self.pair(macos="failure")
-        self.assertNotEqual(
-            self.f.subjects["gate"],
-            json.loads(tw.w.c.receipt_subject(tw.w.REPO, self.f.g)),
+        self.assertEqual(
+            self.subjects["gate"]["jobs"],
+            {"gate-linux": "success", "gate-macos": "failure"},
         )
-        self.f.g["conclusion"] = "failure"
-        self.f.held()
-        self.assertNotIn("gate", self.f.verified)
 
     def test_explicit_block(self):
         self.answer["verdict"] = "block"
         self.assertEqual(self.pair()["verdict"], "block")
-        self.f.held()
+        self.assertEqual(self.predicates["review"]["verdict"], "block")
 
     def test_blocker_decides(self):
         self.answer["blockers"] = [
             dict(file="README.md", line=1, title="Stale", description="Not on main")
         ]
         self.assertEqual(self.pair()["verdict"], "block")
-        self.assertEqual(self.f.predicates["review"]["severity"]["blocker"], 1)
-        self.f.held()
+        self.assertEqual(self.predicates["review"]["severity"]["blocker"], 1)
+        self.assertEqual(self.predicates["review"]["verdict"], "block")
 
     def test_incomplete_review_not_admitted(self):
         for key, value in (
@@ -232,7 +311,7 @@ class Producers(unittest.TestCase):
             ("GITHUB_REPOSITORY", "other/repository"),
             ("ENABLED", ""),
             ("GITHUB_SHA", "4" * 40),
-            ("HEAD_SHA", tw.M),
+            ("HEAD_SHA", M),
         ):
             with (
                 self.subTest(key=key),
@@ -244,7 +323,7 @@ class Producers(unittest.TestCase):
 
     def test_latest_pr_checked_at_decision(self):
         self.decision("current")
-        self.f.pr["draft"] = True
+        self.pr["draft"] = True
         with self.assertRaises(SystemExit):
             self.decision()
         self.assertFalse(Path(self.env["GITHUB_OUTPUT"]).exists())
@@ -255,10 +334,10 @@ class Producers(unittest.TestCase):
             record = dict(
                 number=7,
                 state="open",
-                head=tw.H,
-                repo=tw.w.REPO,
+                head=H,
+                repo=REPO,
                 base="main",
-                base_repo=tw.w.REPO,
+                base_repo=REPO,
                 association=association,
                 draft=False,
                 created_at="2026-01-01T10:00:00Z",
@@ -268,7 +347,7 @@ class Producers(unittest.TestCase):
             def gh(args):
                 return json.dumps(record) if "/commits/" in args[0] else ""
 
-            admitted = budget(gh, tw.w.REPO, "claude-review.yml", tw.H, 61)
+            admitted = budget(gh, REPO, "claude-review.yml", H, 61)
             self.assertEqual(
                 admitted["skip"],
                 "false"
@@ -284,7 +363,7 @@ class Producers(unittest.TestCase):
             if "/files?" in args[0]:
                 return b'{"filename":"REVIEW.md","status":"modified"}'
             if args[0] != "-H":
-                return tw.H.encode()
+                return H.encode()
             return b"proposed copy" if "/contents/" in args[-1] else b"+proposed copy"
 
         with contextlib.chdir(self.temp):
@@ -293,9 +372,7 @@ class Producers(unittest.TestCase):
             self.assertEqual(
                 write(
                     gh,
-                    dict(
-                        self.env, GH_REPO=tw.w.REPO, HEAD_FILES="1", REVIEW_POLICY="1"
-                    ),
+                    dict(self.env, GH_REPO=REPO, HEAD_FILES="1", REVIEW_POLICY="1"),
                     dest,
                 ),
                 [],
@@ -323,10 +400,10 @@ class Producers(unittest.TestCase):
                     for key in changes
                 )
             if args[0] != "-H":
-                return tw.H.encode()
+                return H.encode()
             if "/contents/" in args[-1]:
                 path, ref = args[-1].split("/contents/")[1].split("?ref=")
-                self.assertEqual(ref, tw.H)
+                self.assertEqual(ref, H)
                 return changes[path]
             return b"+# Documentation only.\n"
 
@@ -336,9 +413,7 @@ class Producers(unittest.TestCase):
             self.assertEqual(
                 write(
                     gh,
-                    dict(
-                        self.env, GH_REPO=tw.w.REPO, HEAD_FILES="1", REVIEW_POLICY="1"
-                    ),
+                    dict(self.env, GH_REPO=REPO, HEAD_FILES="1", REVIEW_POLICY="1"),
                     dest,
                 ),
                 [],
@@ -379,5 +454,5 @@ class Producers(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    sys.addaudithook(tw.offline)
+    sys.addaudithook(offline)
     unittest.main(verbosity=2)
