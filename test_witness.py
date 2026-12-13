@@ -1,6 +1,8 @@
 """Run the actual script entry points against disposable local CLI records only."""
 
 import contextlib
+from hashlib import sha256
+from urllib.parse import parse_qs
 import io
 import json
 import os
@@ -45,10 +47,6 @@ class Witness(unittest.TestCase):
             PR="7",
             HEAD=H,
             GITHUB_OUTPUT=str(self.out),
-            APP_ID="110",
-            APP_SLUG=w.APP,
-            INSTALLATION="230",
-            EXPECTED_INSTALLATION="230",
         )
         self.enterContext(patch.dict(os.environ, env, clear=True))
         self.enterContext(patch("subprocess.run", side_effect=self.cli))
@@ -59,6 +57,7 @@ class Witness(unittest.TestCase):
         self.invocation = {"gate": 1, "review": 1}
         self.pr = dict(
             merge_commit_sha=S,
+            created_at="2026-01-01T10:00:00Z",
             number=7,
             state="open",
             title="Nominal",
@@ -73,6 +72,7 @@ class Witness(unittest.TestCase):
             head_repository=repo,
             status="completed",
             conclusion="success",
+            created_at="2026-01-01T10:00:01Z",
             run_attempt=1,
         )
         self.g = dict(
@@ -132,10 +132,11 @@ class Witness(unittest.TestCase):
             ),
         }
         self.answers = {"gate": 1, "review": 1}
-        self.posts = []
-        self.remote = []
+        self.queries = []
+        self.votes = {61: self.vote}
+        self.job_queries = []
+        self.observed = {}
         self.verified = []
-        self.readback = None
         self.change = None
 
     def cli(self, argv, **kw):
@@ -151,36 +152,45 @@ class Witness(unittest.TestCase):
             method, query = argv[5:7]
             self.assertTrue(query.startswith(w.ROOT + "/"))
             path = query[len(w.ROOT) :].split("?")[0]
-            if method == "POST":
-                self.assertEqual((path, argv[7:]), ("/check-runs", ["--input", "-"]))
-                payload = json.loads(kw["input"])
-                self.posts.append(payload)
-                result = dict(payload, id=88, app={"id": 110, "slug": w.APP})
-                self.remote.append(result)
-            else:
-                self.assertEqual(method, "GET")
-                result = self.metadata(path)
+            self.assertEqual(method, "GET")
+            self.assertEqual(argv[7:], [])
+            self.queries.append(query)
+            result = self.metadata(path, parse_qs(query.partition("?")[2]))
         return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(result).encode())
 
-    def metadata(self, path):
+    def metadata(self, path, params):
         if path == "/pulls/7":
             return self.pr
         if path == f"/git/commits/{S}":
             return dict(sha=S, parents=[dict(sha=x) for x in self.parents])
         if path == "/actions/workflows/gate.yml/runs":
-            return page("workflow_runs", self.gates)
-        if path == "/actions/workflows/claude-review.yml/runs":
-            return page("workflow_runs", self.reviews)
-        if path == "/actions/runs/51/jobs":
-            return page("jobs", self.gate_jobs)
-        if path == "/actions/runs/61/jobs":
+            self.assertEqual(params["head_sha"], [H])
+            self.assertEqual(params["event"], ["pull_request"])
+            self.assertEqual(params["status"], ["success"])
             return page(
-                "jobs", [{"name": "Claude review verdict", "steps": [self.vote]}]
+                "workflow_runs", [g for g in self.gates if g["conclusion"] == "success"]
             )
-        if path == f"/commits/{H}/check-runs":
-            return page("check_runs", self.remote)
-        if path == "/check-runs/88":
-            return self.readback or self.remote[0]
+        if path == "/actions/workflows/claude-review.yml/runs":
+            self.assertEqual(params["created"], [">=" + self.pr["created_at"]])
+            self.assertEqual(params["event"], ["workflow_run"])
+            self.assertEqual(params["branch"], ["main"])
+            rows = [r for r in self.reviews if r["created_at"] >= self.pr["created_at"]]
+            start = (int(params["page"][0]) - 1) * 100
+            return dict(workflow_runs=rows[start : start + 100], total_count=len(rows))
+        if path == f"/commits/{H}/pulls":
+            return [self.pr]
+        for run in self.gates + self.reviews:
+            if path == f"/actions/runs/{run['id']}":
+                return self.observed.get(run["id"], run)
+        if path == "/actions/runs/51/jobs":
+            self.assertEqual(params["filter"], ["all"])
+            return page("jobs", self.gate_jobs)
+        for rid, vote in self.votes.items():
+            if path == f"/actions/runs/{rid}/jobs":
+                self.job_queries.append(rid)
+                return page(
+                    "jobs", [{"name": "Claude review verdict", "steps": [vote]}]
+                )
         self.fail(f"Unexpected endpoint: {path}")
 
     def attestation(self, args):
@@ -222,7 +232,7 @@ class Witness(unittest.TestCase):
         )
         statement = dict(predicateType=predicate_type, predicate=self.predicates[name])
         self.verified.append(name)
-        if self.change and name == "review":
+        if self.change and name == "gate":
             self.change()
         return [
             dict(
@@ -233,35 +243,140 @@ class Witness(unittest.TestCase):
         ] * self.answers[name]
 
     def read(self):
-        runpy.run_path("witness.py", run_name="__main__")
-        return self.out.read_text().splitlines()[-1].removeprefix("binding=")
-
-    def publish(self):
-        runpy.run_path("publish.py", run_name="__main__")
-
-    def decide(self):
-        os.environ["BINDING"] = self.read()
-        os.environ["RECONFIRMED"] = self.read()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            runpy.run_path("witness.py", run_name="__main__")
+        self.assertFalse(self.out.exists())
+        self.assertIn("Read-only observation", buf.getvalue())
+        seen = json.loads(buf.getvalue().splitlines()[-1])
+        digest = seen.pop("sha256")
+        self.assertEqual(
+            digest,
+            sha256(
+                json.dumps(seen, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest(),
+        )
+        return seen
 
     def held(self):
         with self.assertRaises(SystemExit) as stopped:
             self.read()
         self.assertIsInstance(stopped.exception.__context__, w.c.PostMergeError)
         self.assertFalse(self.out.exists())
-        self.assertFalse(self.posts)
 
-    def test_nominal_once_and_repeat(self):
-        self.decide()
-        self.assertEqual(self.verified, ["gate", "review"] * 2)
-        self.publish()
-        self.publish()
-        self.assertEqual(len(self.posts), 1)
-        post = self.posts[0]
+    def test_nominal_no_publication_or_output(self):
+        seen = self.read()
+        self.assertEqual(self.verified, ["review", "gate"] * 2)
         self.assertEqual(
-            (post["name"], post["head_sha"], post["conclusion"]),
-            (w.CHECK, H, "success"),
+            seen,
+            dict(
+                repository=w.REPO,
+                base=M,
+                head=H,
+                test_merge=S,
+                pr=7,
+                gate=self.subjects["gate"],
+                review=self.predicates["review"],
+            ),
         )
-        self.assertEqual(post["external_id"], os.environ["BINDING"])
+        self.assertTrue(self.queries)
+        self.assertFalse(any("check-runs" in q or "/merge" in q for q in self.queries))
+
+    def test_unique_pr_association_by_commit(self):
+        self.g["pull_requests"] = []
+        self.assertEqual(self.read()["pr"], 7)
+
+    def test_missing_creation_time(self):
+        self.pr.pop("created_at")
+        self.held()
+
+    def test_review_older_than_pr_is_not_a_verdict(self):
+        self.r["created_at"] = "2026-01-01T09:59:59Z"
+        self.held()
+        self.assertFalse(self.job_queries)
+
+    def test_creation_boundary_is_inclusive(self):
+        self.r["created_at"] = self.pr["created_at"]
+        self.assertEqual(self.read()["review"]["run_id"], 61)
+
+    def test_latest_decisive_review_across_pages_and_newest_successful_gate(self):
+        ignored = "PR Review sample " + "3" * 40
+        self.reviews = [
+            dict(self.r, id=i, display_title=ignored) for i in range(1000, 1098)
+        ]
+        self.reviews.extend([dict(self.r, id=62), dict(self.r, id=60), self.r])
+        self.votes.update(
+            {
+                60: dict(self.vote, name="Verdict block"),
+                62: dict(self.vote, conclusion="skipped"),
+            }
+        )
+        self.gates = [
+            dict(self.g, id=50),
+            dict(self.g, id=52, conclusion="failure"),
+            self.g,
+        ]
+        seen = self.read()
+        self.assertEqual((seen["gate"]["run_id"], seen["review"]["run_id"]), (51, 61))
+        self.assertEqual(self.job_queries, [62, 60, 61] * 2)
+        self.assertEqual(self.verified, ["review", "gate"] * 2)
+
+    def test_latest_signed_block_cannot_be_replaced_by_earlier_approval(self):
+        self.reviews.append(dict(self.r, id=60))
+        self.votes[60] = dict(self.vote)
+        self.vote["name"] = "Verdict block"
+        self.predicates["review"]["verdict"] = "block"
+        self.held()
+        self.assertEqual(self.verified, ["review"])
+
+    def test_latest_missing_signature_is_not_an_invitation_to_search(self):
+        self.reviews.insert(0, dict(self.r, id=60))
+        self.votes[60] = dict(self.vote)
+        self.answers["review"] = 0
+        self.held()
+        self.assertEqual(self.verified, ["review"])
+
+    def test_latest_gate_missing_signature_has_no_fallback(self):
+        self.gates.append(dict(self.g, id=50))
+        self.answers["gate"] = 0
+        self.held()
+        self.assertEqual(self.verified, ["review", "gate"])
+
+    def test_old_head_and_non_main_review_do_not_count(self):
+        self.reviews = [
+            dict(self.r, id=62, head_branch="sample"),
+            dict(self.r, id=63, display_title="PR Review sample " + "3" * 40),
+        ]
+        self.held()
+        self.assertFalse(self.job_queries)
+
+    def test_changed_evidence_between_reads_is_not_reported(self):
+        self.change = lambda: self.predicates["review"]["severity"].update(note=2)
+        self.held()
+        self.assertEqual(self.verified, ["review", "gate"] * 2)
+
+    def test_unrelated_event_never_impersonates_an_observation(self):
+        os.environ["GITHUB_EVENT_NAME"] = "workflow_run"
+        self.held()
+        self.assertFalse(self.queries)
+
+    def test_same_id_with_new_gate_attempt_is_not_a_stable_read(self):
+        self.observed[51] = dict(self.g, run_attempt=2)
+        self.held()
+
+    def test_same_id_with_new_review_attempt_is_not_a_stable_read(self):
+        self.observed[61] = dict(self.r, run_attempt=2)
+        self.held()
+
+    def test_new_verdict_during_read_prevents_reporting(self):
+        self.change = lambda: self.vote.update(name="Verdict block")
+        self.held()
+
+    def test_unrelated_review_record_cannot_be_a_separate_authority(self):
+        self.reviews.append(dict(self.r, id=62, event="pull_request"))
+        seen = self.read()
+        self.assertEqual(self.job_queries, [61, 61])
+        self.assertEqual(seen["review"]["run_id"], 61)
 
     def test_missing_gate(self):
         self.answers["gate"] = 0
@@ -280,8 +395,8 @@ class Witness(unittest.TestCase):
         self.reviews.clear()
         self.held()
 
-    def test_second_run(self):
-        self.gates.append(dict(self.g, id=53))
+    def test_duplicate_gate_run_id(self):
+        self.gates.append(dict(self.g))
         self.held()
 
     def test_draft(self):
@@ -321,7 +436,7 @@ class Witness(unittest.TestCase):
         self.held()
 
     def test_new_review(self):
-        self.change = lambda: self.r.update(id=65)
+        self.change = lambda: self.r.update(conclusion="failure")
         self.held()
 
     def test_new_main(self):
@@ -329,7 +444,10 @@ class Witness(unittest.TestCase):
         self.held()
 
     def test_attempt_changed_during_verification(self):
-        self.change = lambda: self.r.update(run_attempt=2)
+        self.change = lambda: (
+            self.g.update(run_attempt=2),
+            self.subjects["gate"].update(run_attempt=2),
+        )
         self.held()
 
     def test_stale_review_invocation(self):
@@ -351,7 +469,7 @@ class Witness(unittest.TestCase):
         self.held()
 
     def test_duplicate_review_is_not_selected(self):
-        self.reviews.append(dict(self.r, id=62))
+        self.reviews.append(dict(self.r))
         self.held()
 
     def test_invalid_attempt_is_not_a_number(self):
@@ -382,38 +500,20 @@ class Witness(unittest.TestCase):
         self.gate_jobs[0]["conclusion"] = "skipped"
         self.held()
 
-    def test_other_app(self):
-        self.decide()
-        os.environ["APP_SLUG"] = "unassigned"
-        with self.assertRaises(SystemExit) as stopped:
-            self.publish()
-        self.assertIsInstance(stopped.exception.__context__, w.c.PostMergeError)
-        self.assertFalse(self.posts)
-
-    def test_other_installation(self):
-        self.decide()
-        os.environ["INSTALLATION"] = "240"
-        with self.assertRaises(SystemExit) as stopped:
-            self.publish()
-        self.assertIsInstance(stopped.exception.__context__, w.c.PostMergeError)
-        self.assertFalse(self.posts)
-
-    def test_disagreeing_binding(self):
-        os.environ["BINDING"] = self.read()
-        self.predicates["review"]["severity"]["note"] = 2
-        os.environ["RECONFIRMED"] = self.read()
-        with self.assertRaises(SystemExit) as stopped:
-            self.publish()
-        self.assertIsInstance(stopped.exception.__context__, w.c.PostMergeError)
-        self.assertFalse(self.posts)
-
-    def test_ambiguous_delivery(self):
-        self.decide()
-        self.readback = {"name": "another"}
-        with self.assertRaises(SystemExit) as stopped:
-            self.publish()
-        self.assertIsInstance(stopped.exception.__context__, w.c.PostMergeError)
-        self.assertEqual(len(self.posts), 1)
+    def test_no_publication_path_in_the_observer(self):
+        root = Path(__file__).parent
+        text = (root / ".github/workflows/verdict.yml").read_text()
+        self.assertNotIn(": write", text)
+        self.assertNotIn("secrets.", text)
+        self.assertNotIn("environment:", text)
+        self.assertNotIn("create-github-app-token", text)
+        self.assertNotIn("outputs:", text)
+        self.assertFalse((root / "publish.py").exists())
+        self.assertNotIn("publish.py", text)
+        self.assertNotIn("workflow_run:", text)
+        self.assertIn("workflow_dispatch:", text)
+        self.assertIn("python3 -B -E -s witness.py", text)
+        self.assertIn("ref: ${{ github.sha }}", text)
 
 
 if __name__ == "__main__":

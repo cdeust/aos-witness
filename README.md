@@ -1,9 +1,10 @@
 # aos-witness
 
-A single-head witness for the **verdict and forge integration** in Architect OS.
-It does not run the Architect OS product Gate. **C-5b is not demonstrated yet.**
-This branch contains both producers and a manually dispatched consumer. They
-are not activated by this change. Nothing here merges a pull request.
+A read-only replay of two Architect OS selectors against a witness PR.
+This repository also contains two separate, inactive-by-default receipt
+producers. The replay starts neither. It never uses an App credential,
+creates a check, asks for a merge or authorizes either action.
+**C-5b is not demonstrated.** The product Gate and resolver do not run here.
 
 ```mermaid
 flowchart TD
@@ -18,10 +19,12 @@ flowchart TD
     B --> V[Federated read-only review]
     V --> D[Guarded verdict on main: no model or comment]
     D --> A[Sign C-5a: no checkout]
-    S --> T[Manual dispatch on main: verify both]
-    A --> T
-    T --> U[Recheck binding in protected environment]
-    U --> C[Verdict App check on H and readback]
+    O[Read-only dispatch on main: PR and H] --> T[Latest decisive review since PR creation]
+    A -. signed review .-> T
+    T --> W[Newest successful PR Gate for that head]
+    S -. signed Gate .-> W
+    W --> U[Re-read both selections, attempts and sources]
+    U --> C[Log observation only: no check, no merge]
 ```
 
 ## Two producers, two independent receipts
@@ -34,8 +37,9 @@ It opens a [non-draft PR](https://github.com/cdeust/architect-os/blob/2b881b0023
 from this repository into `main`. The two producers take the head H from GitHub,
 not a repository variable. Only [pull_request.opened](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)
 starts this bounded observation; a push to the bootstrap draft does not. Keep
-the PR and base fixed while observing. Only `aos-verdict-cdeust` publishes
-the named check. A PR opened by an operator cannot prove delivery by the App.
+the PR and base fixed while observing. Only `aos-verdict-cdeust` may issue
+the named check from the protected product path. Neither App is called by
+the replay. A PR opened by an operator cannot prove delivery by the App.
 
 - **C-12.** The PR entry calls this witness's
   [reusable workflow](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)
@@ -63,49 +67,47 @@ Neither signer has a contents, PR or check write scope. Only the signers request
 `attestations: write` and OIDC for [actions/attest](https://github.com/actions/attest/tree/1e69f48acb82d1966a394da916b4c1698aa569d6).
 The model job separately requests OIDC for federation. Signing failure is fatal.
 The witness never accepts an unsigned or merely observed result. A successful
-review run can record a block: only **approval** can qualify for an App check.
+review run can record a block: such a result stops the replay.
 
-## Decision and emission are separate
+## What the read-only replay observes
 
-1. **Verify the two witness receipts** accepts only `pr` and `head` on the witness's own
-   `main`. It reads GitHub metadata, not PR files. It requires a unique successful
-   run for each role and exact PR/head/base associations. Each receipt must
-   bind the current attempt of its own run, in both subject and signed invocation.
-   Those attempt numbers need not be equal or start at one for this observation.
-   An additional run for either role is ambiguous, not a choice between verdicts.
-   The witness neither starts a retry nor searches for an older success.
-2. The Gate v1 subject signs the head, not the tested base. The witness therefore
-   requires that the [signed source digest](https://github.com/sigstore/fulcio/blob/main/pkg/identity/github/principal.go)
-   of the gate match GitHub's [current test merge](https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request)
-   on `refs/pull/<number>/merge` with exactly two ordered parents (main, head).
-   The review's source must be the main revision. Absent certificate fields,
-   a pending test merge or different parents stop the workflow. The hosted
-   producer must still run the tests on that checkout; a signature alone does not
-   prove the producer's implementation.
-3. The canonical readers reconstruct both subjects locally and call
+The dispatch accepts a PR number and its exact head H on the witness's own
+`main`. These identify a subject, not a choice of historical runs or outcomes.
+The GitHub token is read-only. In particular:
+
+1. [`_review_approves`](https://github.com/cdeust/architect-os/blob/2b881b0023375e9171b39c4c50a51476d85ab6ea/.github/workflows/pipeline-after-merge.yml#L626-L660)
+   reads the review runs on `main` created **at or after PR creation** for H.
+   Among successful runs with a decisive step, the greatest run ID decides.
+   A block stops the observation if it is the latest verdict. A later
+   skipped step does not displace it. A strict reader binds the
+   selected step to its signed verdict, tally, PR number, H and exact attempt.
+2. [`_pipeline_of_review`](https://github.com/cdeust/architect-os/blob/2b881b0023375e9171b39c4c50a51476d85ab6ea/.github/workflows/pipeline-after-merge.yml#L360-L389)
+   reads the **newest successful** PR Gate for that review's head. It is not
+   the newest run of any conclusion. The replay checks the PR association,
+   effective Linux and macOS jobs, Gate receipt and its own exact attempt.
+   Duplicate IDs, incomplete results, missing signatures or changes during
+   observation stop the replay. No unverified selection prompts a fallback.
+3. The Gate v1 subject signs H, not its base. The witness therefore binds the
+   [signed source digest](https://github.com/sigstore/fulcio/blob/main/pkg/identity/github/principal.go)
+   to the [test merge](https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request)
+   on `refs/pull/<number>/merge` with ordered parents (main, H). The review's
+   signed source must be that main revision. Both verifications require
    [gh attestation verify](https://cli.github.com/manual/gh_attestation_verify)
-   with the witness repository, exact workflow identity and issuer, the respective
-   predicate types and GitHub-hosted runners only. The workflow fails closed on
-   missing or ambiguous evidence. The two jobs must agree on a SHA-256 digest of
-   repository, PR, head, main revision, test merge, gate and signed review. This digest is for
-   correlation, not a substitute for either signature.
-4. Only a separate, protected job may publish. It repeats verification from the
-   same immutable workflow revision before using the
-   [pinned GitHub App action](https://github.com/actions/create-github-app-token/tree/f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc)
-   for the witness only. The job token is read-only. Only the App receives
-   [Checks: write](https://docs.github.com/en/rest/checks/runs#create-a-check-run).
-   The publisher requires the expected installation ID and App slug and checks
-   the App ID, external ID, name, head, status and conclusion on readback. A repeat
-   of the same decision can confirm an existing check, not publish a second one.
-   There is no blind write retry. A failed readback does not establish that no check
-   was created; reconcile that head before taking any action.
+   with the witness repository, exact workflow identity, issuer, predicate
+   type and a hosted runner. Missing fields are not evidence.
+4. Only two identical readings produce a log entry: repository, PR, H,
+   base, test merge, the selected receipt data and a correlation SHA-256.
+   No Actions output or artifact conveys a decision. This snapshot is not a
+   transaction or a reusable grant.
 
-The signed predicate **types** refer to Architect OS; the signers, repository,
-run/attempt, PR and head must belong to `cdeust/aos-witness`. The 31 definitions
-in `receipts.py` come directly from the
-[Architect OS resolver](https://github.com/cdeust/architect-os/blob/2b881b0023375e9171b39c4c50a51476d85ab6ea/.github/workflows/pipeline-after-merge.yml)
-under its MIT license. We call the strict reader functions directly, **not** the
-observation, fallback or merge paths. No upstream repository is fetched at runtime.
+The two selection functions are copied from the MIT-licensed resolver and
+checked by AST, including the review selector nested in `witness.py` so its
+receipt hook is local. The replay uses those selectors, **not** the resolver's
+event entry. [`_source_run`](https://github.com/cdeust/architect-os/blob/2b881b0023375e9171b39c4c50a51476d85ab6ea/.github/workflows/pipeline-after-merge.yml#L392-L432)
+requires a real completion event. [`resolve`](https://github.com/cdeust/architect-os/blob/2b881b0023375e9171b39c4c50a51476d85ab6ea/.github/workflows/pipeline-after-merge.yml#L706-L715)
+can merge. Neither is called or simulated. Requiring signed receipts here
+does not change the production observation flags or its trigger. No upstream
+repository is fetched at runtime.
 
 The 16 review support files listed by `verify_origin.py` are unmodified from
 that same MIT source, including the review budget, input writer, rubrics, policy,
@@ -131,32 +133,22 @@ The review requires native subprocess isolation on its runner and the
 [existing federated review path](.github/workflows/claude-review.yml) for this
 workflow on `main` with available model capacity. No model result means no approval.
 
-**Emitter contract.** Dispatch the consumer on witness `main` with the PR number and
-H only after both signed receipts exist. The protected `aos-verdict` environment
-is for the `main` branch only. Its workflow interface uses `AOS_VERDICT_APP_ID`,
-`AOS_VERDICT_INSTALLATION_ID` and the environment-only secret slot
-`AOS_VERDICT_PRIVATE_KEY`. It never uses the delivery identity. Neither App needs
-additional permissions for this workflow. No key belongs in a log, PR or checkout.
-
-**Forge contract.** A skipped job is not the named check. The owner-controlled
-[required check must name the verdict App as source](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-status-checks-to-pass-before-merging).
-A published check by itself does not prove that the branch rule requires it.
+**Compatibility boundary.** A proposed change to the review workflow or
+policy is review input, not policy. The offline case feeds documentation-only
+edits to the real input writer and verifies they remain numbered data while
+the policy comes from the trusted checkout. The native witness Gate continues
+to require an unchanged harness. This is not a hosted proof for a PR changing
+the review workflow.
 
 ## Evidence still owed
 
-For the same PR and head H, record the C-11 delivery evidence, the source-bound
-rule, GitHub's block specifically for the missing check, both signed producer
-receipts, the dispatch, the verdict App check URL, ID and binding, then GitHub's
-merge eligibility. If an initial check is needed to register the expected
-source, that bootstrap observation does not establish enforcement. Record
-enforcement separately under the active rule. The workflow never merges;
-eligibility is not a completed merge or a result for a production repository.
-
-This is a one-shot witness, not a continuously updated verdict. GitHub checks are
-commit-scoped, not PR-scoped. A later change of PR, head, base, run or attempt
-invalidates this observation; use a new dedicated SHA. The dispatch neither
-revokes prior checks nor provides a transaction between GitHub metadata reads and
-a check write. A general rollout needs its own lifecycle review.
+The product proof needs real delivery under C-11, both signed receipts,
+the resolver's actual completion event and the verdict App's own check on H.
+The owner-controlled [required check must name that App as its source](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-status-checks-to-pass-before-merging).
+GitHub's block in its absence, eligibility with the authentic check, and
+completion by the canonical resolver are separate observations. A successful
+dispatch log proves none of them, nor does it test an Architect OS release.
+The log must not be used to issue a check or merge a PR.
 
 ## Offline replay
 
@@ -169,9 +161,9 @@ python3 -I -B verify_origin.py /path/to/architect-os-at-2b881b00
 actionlint .github/workflows/*.yml
 ```
 
-The offline suites exercise both writers, the decision scripts and the App
-entry point against disposable local CLI responses and synthetic review data.
-They require no credentials and make no network calls. They do not
-perform cryptography, establish App installation, call a provider or publish a
-check. The origin comparison checks the 31 definitions by AST and the review files
-and writer bodies by content, without running anything from the reference tree.
+The suites exercise both writers, the two selectors and the CLI entry point
+against disposable local records. They require no credentials and make no
+network calls. They do not perform cryptography, establish App installation,
+call a provider or publish a check. The origin comparison checks 33 definitions
+by AST, the 16 review files and both writer bodies by content, without running
+anything from the reference tree.

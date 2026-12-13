@@ -393,3 +393,35 @@ def read_review_receipt(repository, run, head, number, verify):
         found, "no receipt of the review binds this run, attempt, pull request and head"
     )
     return found[0]
+
+
+def _pipeline_of_review(review, repository, api):
+    """The successful Pipeline run of the head a completed review ran on.
+
+    The review and the Pipeline finish in either order (ADR-1127). When the
+    review ends last, its completion wakes the resolver, which then needs the
+    Pipeline run of the same head: the newest one that succeeded. Without one
+    the merge is held, and the Pipeline's own completion will wake the resolver.
+    """
+    head = _reviewed_head(review)
+    require(
+        head is not None
+        and review.get("status") == "completed"
+        and review.get("conclusion") == "success",
+        "merge held: the review that woke the resolver is not a completed run of the default branch's file",
+    )
+    require(
+        review.get("head_repository", {}).get("full_name") == repository,
+        "source head repository differs",
+    )
+    path = f"/repos/{repository}/actions/workflows/gate.yml/runs"
+    runs = [
+        run
+        for run in api.records(
+            f"{path}?head_sha={head}&event=pull_request&status=success",
+            "workflow_runs",
+        )
+        if run.get("head_sha") == head and type(run.get("id")) is int
+    ]
+    require(runs, "merge held: Pipeline has not succeeded on this head")
+    return max(runs, key=lambda run: run["id"])

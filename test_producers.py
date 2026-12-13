@@ -135,12 +135,10 @@ class Producers(unittest.TestCase):
         self.assertEqual(
             self.f.predicates["review"]["severity"], {"blocker": 0, "note": 1}
         )
-        self.f.decide()
-        self.f.publish()
-        self.f.publish()
-        self.assertEqual(len(self.f.posts), 1)
-        self.assertEqual(self.f.posts[0]["head_sha"], tw.H)
-        self.assertEqual(self.f.verified, ["gate", "review"] * 2)
+        seen = self.f.read()
+        self.assertEqual(seen["gate"], self.f.subjects["gate"])
+        self.assertEqual(seen["review"], self.f.predicates["review"])
+        self.assertEqual(self.f.verified, ["review", "gate"] * 2)
 
     def test_current_attempts_bound_separately_and_in_full(self):
         self.f.g["run_attempt"] = 2
@@ -152,10 +150,10 @@ class Producers(unittest.TestCase):
         self.pair()
         self.assertEqual(self.f.subjects["gate"]["run_attempt"], 2)
         self.assertEqual(self.f.subjects["review"]["run_attempt"], 3)
-        self.f.decide()
-        self.f.publish()
-        self.assertEqual(len(self.f.posts), 1)
-        self.assertEqual(self.f.posts[0]["head_sha"], tw.H)
+        seen = self.f.read()
+        self.assertEqual(
+            (seen["gate"]["run_attempt"], seen["review"]["run_attempt"]), (2, 3)
+        )
 
     def test_no_predeclared_head_or_attempt_in_any_entry(self):
         for name in (
@@ -189,7 +187,7 @@ class Producers(unittest.TestCase):
         )
         self.f.g["conclusion"] = "failure"
         self.f.held()
-        self.assertFalse(self.f.verified)
+        self.assertNotIn("gate", self.f.verified)
 
     def test_explicit_block(self):
         self.answer["verdict"] = "block"
@@ -305,19 +303,64 @@ class Producers(unittest.TestCase):
             self.assertEqual((dest / "REVIEW.md").read_bytes(), policy)
             self.assertEqual((dest / "head/0001").read_bytes(), b"proposed copy")
 
-    def test_app_preflight_requires_each_condition_separately(self):
-        workflow = (WORKFLOWS / "verdict.yml").read_text()
-        preflight, _ = workflow.split("uses: actions/create-github-app-token@", 1)
-        # A failed non-final operand of a shell AND-list does not trigger
-        # errexit. Require a standalone command for each admission check.
-        self.assertIn(
-            "          set -eu\n"
-            '          test "$CONFIGURED" = true || exit 1\n'
-            '          test "$ENABLED" = true || exit 1\n'
-            '          [[ "$APP_ID" =~ ^[1-9][0-9]{0,18}$ ]] || exit 1\n'
-            '          [[ "$INSTALLATION" =~ ^[1-9][0-9]{0,18}$ ]] || exit 1\n',
-            preflight,
-        )
+    def test_proposed_review_workflow_is_only_numbered_data(self):
+        write = runpy.run_path("scripts/ci_review_input.py")["write_input"]
+        policy = (ROOT / "REVIEW.md").read_bytes()
+        workflow = ".github/workflows/claude-review.yml"
+        proposed = (
+            WORKFLOWS / "claude-review.yml"
+        ).read_bytes() + b"\n# Documentation only.\n"
+        changes = {
+            workflow: proposed,
+            "REVIEW.md": b"Documentation only.\n",
+            "CLAUDE.md": b"Description only.\n",
+        }
+
+        def gh(args):
+            if "/files?" in args[0]:
+                return b"\n".join(
+                    json.dumps(dict(filename=key, status="modified")).encode()
+                    for key in changes
+                )
+            if args[0] != "-H":
+                return tw.H.encode()
+            if "/contents/" in args[-1]:
+                path, ref = args[-1].split("/contents/")[1].split("?ref=")
+                self.assertEqual(ref, tw.H)
+                return changes[path]
+            return b"+# Documentation only.\n"
+
+        with contextlib.chdir(self.temp):
+            Path("REVIEW.md").write_bytes(policy)
+            dest = Path("review-input")
+            self.assertEqual(
+                write(
+                    gh,
+                    dict(
+                        self.env, GH_REPO=tw.w.REPO, HEAD_FILES="1", REVIEW_POLICY="1"
+                    ),
+                    dest,
+                ),
+                [],
+            )
+            self.assertEqual((dest / "REVIEW.md").read_bytes(), policy)
+            index = json.loads((dest / "head/index.json").read_bytes())
+            self.assertEqual([x["path"] for x in index], list(changes))
+            for n, row in enumerate(index, 1):
+                self.assertEqual(row["file"], f"review-input/head/{n:04d}")
+                self.assertEqual(Path(row["file"]).read_bytes(), changes[row["path"]])
+            self.assertFalse((dest / workflow).exists())
+            self.assertFalse(Path(workflow).exists())
+            self.assertFalse(Path("CLAUDE.md").exists())
+
+    def test_all_trusted_review_checkouts_are_main_only(self):
+        text = (WORKFLOWS / "claude-review.yml").read_text()
+        self.assertEqual(text.count("uses: actions/checkout@"), 3)
+        self.assertEqual(text.count("ref: ${{ github.sha }}"), 3)
+        self.assertEqual(text.count("persist-credentials: false"), 3)
+        self.assertIn("github.ref == 'refs/heads/main'", text)
+        self.assertIn("HEAD_FILES: '1'", text)
+        self.assertIn("REVIEW_POLICY: '1'", text)
 
     def test_origin_of_signatures(self):
         for name in ("gate-run.yml", "claude-review.yml"):

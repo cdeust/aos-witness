@@ -1,4 +1,4 @@
-name: Verify the two witness receipts
+name: Read-only witness replay (not a verdict)
 
 on:
   workflow_dispatch:
@@ -31,8 +31,6 @@ jobs:
       attestations: read
       contents: read
       pull-requests: read
-    outputs:
-      binding: ${{ steps.evidence.outputs.binding }}
     steps:
       - name: Require an active witness and a complete dispatch SHA
         env:
@@ -45,71 +43,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Verify the gate receipt and signed review of this head
-        id: evidence
+      - name: Observe the canonical selectors and both signed receipts without publication
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B -E -s witness.py
-
-  publish:
-    needs: verify
-    if: >-
-      github.repository == 'cdeust/aos-witness' && github.ref == 'refs/heads/main'
-      && needs.verify.result == 'success' && needs.verify.outputs.binding != ''
-      && vars.AOS_WITNESS_ENABLED == 'true'
-    environment: aos-verdict
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      actions: read
-      attestations: read
-      contents: read
-      pull-requests: read
-    steps:
-      - name: Require protected App configuration before any App action
-        env:
-          ENABLED: ${{ vars.AOS_WITNESS_ENABLED }}
-          APP_ID: ${{ vars.AOS_VERDICT_APP_ID }}
-          INSTALLATION: ${{ vars.AOS_VERDICT_INSTALLATION_ID }}
-          CONFIGURED: ${{ secrets.AOS_VERDICT_PRIVATE_KEY != '' }}
-        run: |
-          set -eu
-          test "$CONFIGURED" = true || exit 1
-          test "$ENABLED" = true || exit 1
-          [[ "$APP_ID" =~ ^[1-9][0-9]{0,18}$ ]] || exit 1
-          [[ "$INSTALLATION" =~ ^[1-9][0-9]{0,18}$ ]] || exit 1
-      - name: Use only the same dispatched main revision
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Reconfirm exact head, both signatures and attempts
-        id: fresh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 -B -E -s witness.py
-      - name: Require unchanged evidence before using the protected environment
-        env:
-          EXPECTED: ${{ needs.verify.outputs.binding }}
-          ACTUAL: ${{ steps.fresh.outputs.binding }}
-        run: test -n "$ACTUAL" && test "$EXPECTED" = "$ACTUAL"
-      - name: Use the verdict installation for Checks on this repository only
-        id: app
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          # The pinned action supports the numeric App ID also used by the ruleset.
-          app-id: ${{ vars.AOS_VERDICT_APP_ID }}
-          private-key: ${{ secrets.AOS_VERDICT_PRIVATE_KEY }}
-          owner: cdeust
-          repositories: aos-witness
-          permission-checks: write
-      - name: Publish only the validated SHA, then read the check back
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-          APP_SLUG: ${{ steps.app.outputs.app-slug }}
-          INSTALLATION: ${{ steps.app.outputs.installation-id }}
-          EXPECTED_INSTALLATION: ${{ vars.AOS_VERDICT_INSTALLATION_ID }}
-          APP_ID: ${{ vars.AOS_VERDICT_APP_ID }}
-          BINDING: ${{ needs.verify.outputs.binding }}
-          RECONFIRMED: ${{ steps.fresh.outputs.binding }}
-        run: python3 -B -E -s publish.py

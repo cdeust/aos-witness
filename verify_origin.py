@@ -15,7 +15,7 @@ RECEIPT_SIGNER RECEIPT_REF RECEIPT_PREDICATE RECEIPT_ISSUER RECEIPT_JOBS RECEIPT
 receipt_subject verify_receipt gh_attestation_verify _effective_jobs
 REVIEW_PATH REVIEW_EVENT REVIEW_BRANCH REVIEW_TITLE VERDICT_JOB VERDICT_STEPS
 _reviewed_head _pull_request _verdict_of VERDICT_PREDICATE VERDICT_FIELDS
-review_subject _count _verdict_of_receipt read_review_receipt
+review_subject _count _verdict_of_receipt read_review_receipt _pipeline_of_review
 """.split()
 
 
@@ -81,12 +81,28 @@ def check(workflows):
         ):
             raise SystemExit(f"Unverified receipt writer: {name}")
     print(f"{len(WRITERS)} receipt writers match {PIN}")
-    expected, _ = extract(workflows)
+    expected, src = extract(workflows)
     local = ast.parse(Path(__file__).with_name("receipts.py").read_text())
     actual = [n for n in local.body if not isinstance(n, (ast.ImportFrom, ast.Import))]
     if list(map(ast.dump, actual)) != list(map(ast.dump, expected)):
         raise SystemExit("Canonical reader differs")
-    print(f"{len(expected)} definitions match {PIN}:{PATH}")
+
+    # The canonical approval function is nested only to bind its strict
+    # receipt reader locally. No global hook, fake event or merge operation.
+    def approval(tree):
+        matches = [
+            n
+            for n in tree
+            if isinstance(n, ast.FunctionDef) and n.name == "_review_approves"
+        ]
+        if len(matches) != 1:
+            raise SystemExit("Expected one canonical approval selector")
+        return ast.dump(matches[0])
+
+    observer = ast.parse((here / "witness.py").read_text())
+    if approval(ast.parse(src).body) != approval(ast.walk(observer)):
+        raise SystemExit("Canonical approval selector differs")
+    print(f"{len(expected) + 1} definitions match {PIN}:{PATH}")
 
 
 if __name__ == "__main__":
