@@ -274,10 +274,10 @@ class Producers(unittest.TestCase):
         # errexit. Require a standalone command for each admission check.
         self.assertIn(
             "          set -eu\n"
-            '          test "$CONFIGURED" = true\n'
-            '          test "$EXPECTED" = "$HEAD"\n'
-            '          [[ "$APP_ID" =~ ^[1-9][0-9]{0,18}$ ]]\n'
-            '          [[ "$INSTALLATION" =~ ^[1-9][0-9]{0,18}$ ]]\n',
+            '          test "$CONFIGURED" = true || exit 1\n'
+            '          test "$EXPECTED" = "$HEAD" || exit 1\n'
+            '          [[ "$APP_ID" =~ ^[1-9][0-9]{0,18}$ ]] || exit 1\n'
+            '          [[ "$INSTALLATION" =~ ^[1-9][0-9]{0,18}$ ]] || exit 1\n',
             preflight,
         )
 
