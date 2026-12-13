@@ -53,7 +53,7 @@ out of draft is not a new experiment. Freeze the PR and base for its duration.
   no-checkout signer attests the decision and tally. The Codex count is
   informational, not another approval.
 
-Neither signer has a repository write token; only the signers request
+Neither signer has a contents, PR or check write scope. Only the signers request
 `attestations: write` and OIDC for [actions/attest](https://github.com/actions/attest/tree/1e69f48acb82d1966a394da916b4c1698aa569d6).
 The model job separately requests OIDC for federation. Signing failure is fatal.
 The witness never accepts an unsigned or merely observed result. A successful
@@ -128,7 +128,6 @@ Before opening an observation PR, the owner must independently verify:
    lowercase 40-hex commit **before opening** a new PR. They are configuration,
    not substitutes for signatures. A new observation needs a new opt-in SHA.
 
-
 An operator must separately confirm the installation of `aos-verdict-cdeust`
 on this repository with its existing Checks permission. The proposed protected
 environment `aos-verdict` must be restricted to the branch `main` only, not tags.
@@ -177,7 +176,8 @@ actionlint .github/workflows/*.yml
 ```
 
 The offline suites exercise both writers, the decision scripts and the App
-entry point against disposable local CLI responses and synthetic review data. They require no credentials and make no network calls. They do not
+entry point against disposable local CLI responses and synthetic review data.
+They require no credentials and make no network calls. They do not
 perform cryptography, establish App installation, call a provider or publish a
 check. The origin comparison checks the 31 definitions by AST and the review files
 and writer bodies by content, without running anything from the reference tree.

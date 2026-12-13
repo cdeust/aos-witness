@@ -267,6 +267,20 @@ class Producers(unittest.TestCase):
             self.assertEqual((dest / "REVIEW.md").read_bytes(), policy)
             self.assertEqual((dest / "head/0001").read_bytes(), b"proposed copy")
 
+    def test_app_preflight_requires_each_condition_separately(self):
+        workflow = (WORKFLOWS / "verdict.yml").read_text()
+        preflight, _ = workflow.split("uses: actions/create-github-app-token@", 1)
+        # A failed non-final operand of a shell AND-list does not trigger
+        # errexit. Require a standalone command for each admission check.
+        self.assertIn(
+            "          set -eu\n"
+            '          test "$CONFIGURED" = true\n'
+            '          test "$EXPECTED" = "$HEAD"\n'
+            '          [[ "$APP_ID" =~ ^[1-9][0-9]{0,18}$ ]]\n'
+            '          [[ "$INSTALLATION" =~ ^[1-9][0-9]{0,18}$ ]]\n',
+            preflight,
+        )
+
     def test_origin_of_signatures(self):
         for name in ("gate-run.yml", "claude-review.yml"):
             workflow = (WORKFLOWS / name).read_text()

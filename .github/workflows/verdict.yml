@@ -73,7 +73,9 @@ jobs:
           INSTALLATION: ${{ vars.AOS_VERDICT_INSTALLATION_ID }}
           CONFIGURED: ${{ secrets.AOS_VERDICT_PRIVATE_KEY != '' }}
         run: |
-          test "$CONFIGURED" = true && test "$EXPECTED" = "$HEAD"
+          set -eu
+          test "$CONFIGURED" = true
+          test "$EXPECTED" = "$HEAD"
           [[ "$APP_ID" =~ ^[1-9][0-9]{0,18}$ ]]
           [[ "$INSTALLATION" =~ ^[1-9][0-9]{0,18}$ ]]
       - name: Use only the same dispatched main revision
