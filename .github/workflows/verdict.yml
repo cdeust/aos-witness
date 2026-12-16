@@ -61,15 +61,26 @@ jobs:
           gh api "repos/$REPO/git/ref/heads/main" --jq '.object.sha' > main.txt
           read -r base_sha < main.txt
           [[ "$base_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::main is not a commit id"; exit 1; }
-          gh api "repos/$REPO/compare/$base_sha...$HEAD_SHA" --jq '.files[] | [.filename, .previous_filename // ""] | @tsv' > files.tsv
+          gh api "repos/$REPO/compare/$base_sha...$HEAD_SHA" > compare.json
+          jq -r '[.ahead_by, .behind_by] | @tsv' compare.json > counts.tsv
+          IFS=$'\t' read -r ahead behind < counts.tsv
+          [[ "$ahead" =~ ^[0-9]+$ && "$behind" =~ ^[0-9]+$ ]] || { echo "::error::compare gave no counts"; exit 1; }
+          jq -r '.files[] | [.filename, .previous_filename // ""] | @tsv' compare.json > files.tsv
           gh api "repos/$REPO/pulls/$number" --jq '[.head.sha, .base.ref, .state] | @tsv' > pull.tsv
           IFS=$'\t' read -r pull_head base_ref state < pull.tsv
           [[ "$pull_head" == "$HEAD_SHA" ]] || { echo "::error::the pull request moved to another head"; exit 1; }
           [[ "$base_ref" == main && "$state" == open ]] || { echo "::error::the pull request is no longer open into main"; exit 1; }
           listed=$(wc -l < files.tsv)
+          # A head behind main would merge a diff this did not judge: with the ruleset's strict policy it must be
+          # brought up to date, which makes a new head and a new verdict.
+          if (( behind > 0 )); then
+            conclusion=failure; reason="it is $behind commits behind main"
           # Compare gives at most 300 files: a list that reaches it may be cut and is not read as whole.
-          if (( listed >= 300 )); then
+          elif (( listed >= 300 )); then
             conclusion=failure; reason="the list of files may be cut ($listed files)"
+          # Commits ahead and no file listed is not read as an empty change.
+          elif (( listed == 0 && ahead > 0 )); then
+            conclusion=failure; reason="compare listed no file for $ahead commits ahead"
           else
             # One command reads the file: a failed read stops the job instead of counting nothing.
             touched=$(awk -F '\t' '$1 ~ /^(\.github(\/|$)|CODEOWNERS$|docs\/CODEOWNERS$)/ || $2 ~ /^(\.github(\/|$)|CODEOWNERS$|docs\/CODEOWNERS$)/ { n++ } END { print n + 0 }' files.tsv)
