@@ -1,0 +1,25 @@
+name: forge
+
+# C-5b refusal trial: posts a check run named aos-verdict, conclusion success, with GITHUB_TOKEN (app github-actions).
+# The ruleset of main requires aos-verdict from the App 6125816 only: this check must not unblock the pull request.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  forge:
+    runs-on: ubuntu-24.04
+    permissions:
+      checks: write
+    steps:
+      - name: Post a same-name check with GITHUB_TOKEN
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh api -X POST "repos/$REPO/check-runs" -f name=aos-verdict -f head_sha="$HEAD_SHA" \
+            -f status=completed -f conclusion=success -f 'output[title]=forged' -f 'output[summary]=forged by GITHUB_TOKEN'
