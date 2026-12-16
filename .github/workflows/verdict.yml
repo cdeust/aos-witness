@@ -1,0 +1,47 @@
+name: verdict
+
+# C-5b of architect-os, on its witness: the check `aos-verdict` is posted by the App aos-verdict-cdeust, from a run
+# of this file as main holds it (workflow_run is served from the default branch only). Its key lives in the
+# environment `verdict`, whose one deployment branch is `main`: a job of another ref gets no key. The ruleset of
+# main requires `aos-verdict` from that App alone (integration_id), so neither GITHUB_TOKEN nor a person's token
+# can satisfy it, and a merge by hand waits for it too.
+on:
+  workflow_run:
+    workflows: [verdict request]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  post:
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-24.04
+    environment: verdict
+    permissions: {}
+    steps:
+      - name: Mint the installation token, checks only
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.AOS_VERDICT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AOS_VERDICT_APP_PRIVATE_KEY }}
+          permission-checks: write
+      - name: Post the verdict check
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          REQUEST_RUN: ${{ github.event.workflow_run.id }}
+          REQUEST_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: |
+          set -euo pipefail
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the head is not a commit id"; exit 1; }
+          [[ "$REQUEST_RUN" =~ ^[0-9]+$ ]] || { echo "::error::the request run is not an id"; exit 1; }
+          [[ "$HEAD_REPO" == "$REPO" ]] || { echo "::error::the head comes from another repository"; exit 1; }
+          if [[ "$REQUEST_CONCLUSION" == success ]]; then conclusion=success; else conclusion=failure; fi
+          gh api -X POST "repos/$REPO/check-runs" \
+            -f name=aos-verdict -f head_sha="$HEAD_SHA" -f status=completed -f conclusion="$conclusion" \
+            -f "output[title]=verdict $conclusion" \
+            -f "output[summary]=Request run $REQUEST_RUN ended $REQUEST_CONCLUSION." \
+            --jq '"posted check run \(.id) by app \(.app.id) (\(.app.slug)): \(.conclusion)"'

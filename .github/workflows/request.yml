@@ -1,0 +1,17 @@
+name: verdict request
+
+# The run a pull request starts. It decides nothing: its completion wakes verdict.yml, which GitHub serves
+# from the default branch only. On this bench its conclusion stands for the receipts architect-os verifies.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  request:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Request a verdict
+        run: "true"
