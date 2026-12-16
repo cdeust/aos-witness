@@ -1,0 +1,18 @@
+name: verdict request
+
+# The run a pull request starts. It decides nothing, and its conclusion is not read: a pull request controls this
+# file. Its completion only wakes verdict.yml, which GitHub serves from the default branch, and which decides alone.
+# `edited` is listed so that a base changed to main wakes the verdict too.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+
+permissions: {}
+
+jobs:
+  request:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Request a verdict
+        run: "true"

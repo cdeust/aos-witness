@@ -1,0 +1,123 @@
+name: verdict
+
+# C-5b of architect-os, on its witness. The check `aos-verdict` is posted by the App aos-verdict-cdeust (client id
+# below, not a secret), from a run of this file as main holds it: workflow_run is served from the default branch
+# only. Its key lives in the environment `verdict`, whose one deployment branch is `main` (type branch): a job of any
+# other ref gets no key. The ruleset of main requires `aos-verdict` from that App alone (integration_id), so neither
+# GITHUB_TOKEN nor a person's token satisfies it, and a merge by hand waits for it too.
+#
+# What decides is computed here, never read from the run that woke this file (a pull request controls that run):
+# the one open pull request into main of this repository whose head is the woken head, and its list of files. A
+# pull request that touches the path of the verdict (.github/, CODEOWNERS) is refused: the file that holds the key
+# changes only by the owner's admin path, never by a verdict this file gives itself. On this bench that file rule
+# stands for the receipts architect-os will verify (gate and review); the bench proves where the check comes from.
+on:
+  workflow_run:
+    workflows: [verdict request]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  post:
+    # A re-run replays the file of its first attempt (the same GITHUB_SHA): only a first attempt posts. To judge a
+    # head again, re-run the request, which wakes this file as main now holds it.
+    if: >-
+      github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.path == '.github/workflows/request.yml'
+      && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    environment: verdict
+    permissions:
+      # contents: the ref of main and compare; pull-requests: the pull request. GITHUB_TOKEN only reads.
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Decide from the pull request as GitHub holds it
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+        run: |
+          set -euo pipefail
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the head is not a commit id"; exit 1; }
+          if [[ "$HEAD_REPO" != "$REPO" ]]; then
+            echo "::notice::the head comes from another repository: no verdict"; echo "post=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # Each read of GitHub is its own command, so that a failed read stops the job instead of reading as empty.
+          gh api --paginate "repos/$REPO/pulls?state=open&base=main&per_page=100" \
+            --jq ".[] | select(.head.sha == \"$HEAD_SHA\" and .head.repo.full_name == \"$REPO\") | .number" > pulls.txt
+          mapfile -t pulls < pulls.txt
+          if (( ${#pulls[@]} == 0 )); then
+            echo "::notice::no open pull request into main has this head: no verdict"; echo "post=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          (( ${#pulls[@]} == 1 )) || { echo "::error::several open pull requests into main share this head"; exit 1; }
+          number="${pulls[0]}"
+          [[ "$number" =~ ^[0-9]+$ ]] || { echo "::error::the pull request is not a number"; exit 1; }
+          # The decision rests on two commits, never on the pull request as it moves: the woken head, and main as it
+          # stands now (the base a pull request carries can lag behind it). The files are those between the two
+          # (compare reads BASE...HEAD from their merge base, as a pull request does). A head pushed meanwhile changes
+          # nothing here; the pull request must still have the woken head after the files are read.
+          gh api "repos/$REPO/git/ref/heads/main" --jq '.object.sha' > main.txt
+          read -r base_sha < main.txt
+          [[ "$base_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::main is not a commit id"; exit 1; }
+          gh api "repos/$REPO/compare/$base_sha...$HEAD_SHA" > compare.json
+          jq -r '[.ahead_by, .behind_by] | @tsv' compare.json > counts.tsv
+          IFS=$'\t' read -r ahead behind < counts.tsv
+          [[ "$ahead" =~ ^[0-9]+$ && "$behind" =~ ^[0-9]+$ ]] || { echo "::error::compare gave no counts"; exit 1; }
+          jq -r '.files[] | [.filename, .previous_filename // ""] | @tsv' compare.json > files.tsv
+          gh api "repos/$REPO/pulls/$number" --jq '[.head.sha, .base.ref, .state] | @tsv' > pull.tsv
+          IFS=$'\t' read -r pull_head base_ref state < pull.tsv
+          [[ "$pull_head" == "$HEAD_SHA" ]] || { echo "::error::the pull request moved to another head"; exit 1; }
+          [[ "$base_ref" == main && "$state" == open ]] || { echo "::error::the pull request is no longer open into main"; exit 1; }
+          listed=$(wc -l < files.tsv)
+          # A head behind main would merge a diff this did not judge: with the ruleset's strict policy it must be
+          # brought up to date, which makes a new head and a new verdict.
+          if (( behind > 0 )); then
+            conclusion=failure; reason="it is $behind commits behind main"
+          # Compare gives at most 300 files: a list that reaches it may be cut and is not read as whole.
+          elif (( listed >= 300 )); then
+            conclusion=failure; reason="the list of files may be cut ($listed files)"
+          # Commits ahead and no file listed is not read as an empty change.
+          elif (( listed == 0 && ahead > 0 )); then
+            conclusion=failure; reason="compare listed no file for $ahead commits ahead"
+          else
+            # One command reads the file: a failed read stops the job instead of counting nothing.
+            touched=$(awk -F '\t' '$1 ~ /^(\.github(\/|$)|CODEOWNERS$|docs\/CODEOWNERS$)/ || $2 ~ /^(\.github(\/|$)|CODEOWNERS$|docs\/CODEOWNERS$)/ { n++ } END { print n + 0 }' files.tsv)
+            if (( touched > 0 )); then
+              conclusion=failure; reason="it changes the path of the verdict ($touched files under .github/ or CODEOWNERS)"
+            else
+              conclusion=success; reason="it leaves the path of the verdict unchanged"
+            fi
+          fi
+          {
+            echo "post=true"
+            echo "pull=$number"
+            echo "conclusion=$conclusion"
+            echo "summary=Pull request #$number, $base_sha...$HEAD_SHA: $conclusion, $reason."
+          } >> "$GITHUB_OUTPUT"
+      - name: Mint the installation token, checks only
+        if: steps.decide.outputs.post == 'true'
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: Iv23liJhZ4mNjC1NvGmZ
+          private-key: ${{ secrets.AOS_VERDICT_APP_PRIVATE_KEY }}
+          permission-checks: write
+      - name: Post the verdict check
+        if: steps.decide.outputs.post == 'true'
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          CONCLUSION: ${{ steps.decide.outputs.conclusion }}
+          SUMMARY: ${{ steps.decide.outputs.summary }}
+        run: |
+          set -euo pipefail
+          [[ "$CONCLUSION" == success || "$CONCLUSION" == failure ]] || { echo "::error::no closed conclusion"; exit 1; }
+          gh api -X POST "repos/$REPO/check-runs" \
+            -f name=aos-verdict -f head_sha="$HEAD_SHA" -f status=completed -f conclusion="$CONCLUSION" \
+            -f "output[title]=verdict $CONCLUSION" -f "output[summary]=$SUMMARY" \
+            --jq '"posted check run \(.id) by app \(.app.id) (\(.app.slug)): \(.conclusion)"'
