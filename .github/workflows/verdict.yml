@@ -1,10 +1,16 @@
 name: verdict
 
-# C-5b of architect-os, on its witness: the check `aos-verdict` is posted by the App aos-verdict-cdeust, from a run
-# of this file as main holds it (workflow_run is served from the default branch only). Its key lives in the
-# environment `verdict`, whose one deployment branch is `main`: a job of another ref gets no key. The ruleset of
-# main requires `aos-verdict` from that App alone (integration_id), so neither GITHUB_TOKEN nor a person's token
-# can satisfy it, and a merge by hand waits for it too.
+# C-5b of architect-os, on its witness. The check `aos-verdict` is posted by the App aos-verdict-cdeust (client id
+# below, not a secret), from a run of this file as main holds it: workflow_run is served from the default branch
+# only. Its key lives in the environment `verdict`, whose one deployment branch is `main` (type branch): a job of any
+# other ref gets no key. The ruleset of main requires `aos-verdict` from that App alone (integration_id), so neither
+# GITHUB_TOKEN nor a person's token satisfies it, and a merge by hand waits for it too.
+#
+# What decides is computed here, never read from the run that woke this file (a pull request controls that run):
+# the one open pull request into main of this repository whose head is the woken head, and its list of files. A
+# pull request that touches the path of the verdict (.github/, CODEOWNERS) is refused: the file that holds the key
+# changes only by the owner's admin path, never by a verdict this file gives itself. On this bench that file rule
+# stands for the receipts architect-os will verify (gate and review); the bench proves where the check comes from.
 on:
   workflow_run:
     workflows: [verdict request]
@@ -14,34 +20,83 @@ permissions: {}
 
 jobs:
   post:
-    if: github.event.workflow_run.event == 'pull_request'
+    # A re-run replays the file of its first attempt (the same GITHUB_SHA): only a first attempt posts. To judge a
+    # head again, re-run the request, which wakes this file as main now holds it.
+    if: >-
+      github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.path == '.github/workflows/request.yml'
+      && github.run_attempt == 1
     runs-on: ubuntu-24.04
     environment: verdict
-    permissions: {}
+    permissions:
+      pull-requests: read
     steps:
+      - name: Decide from the pull request as GitHub holds it
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+        run: |
+          set -euo pipefail
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the head is not a commit id"; exit 1; }
+          if [[ "$HEAD_REPO" != "$REPO" ]]; then
+            echo "::notice::the head comes from another repository: no verdict"; echo "post=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # Each read of GitHub is its own command, so that a failed read stops the job instead of reading as empty.
+          gh api --paginate "repos/$REPO/pulls?state=open&base=main&per_page=100" \
+            --jq ".[] | select(.head.sha == \"$HEAD_SHA\" and .head.repo.full_name == \"$REPO\") | .number" > pulls.txt
+          mapfile -t pulls < pulls.txt
+          if (( ${#pulls[@]} == 0 )); then
+            echo "::notice::no open pull request into main has this head: no verdict"; echo "post=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          (( ${#pulls[@]} == 1 )) || { echo "::error::several open pull requests into main share this head"; exit 1; }
+          number="${pulls[0]}"
+          [[ "$number" =~ ^[0-9]+$ ]] || { echo "::error::the pull request is not a number"; exit 1; }
+          changed=$(gh api "repos/$REPO/pulls/$number" --jq '.changed_files')
+          [[ "$changed" =~ ^[0-9]+$ ]] || { echo "::error::the count of files is not a number"; exit 1; }
+          # GitHub lists at most 3000 files of a pull request: a list it may have cut is not read as whole.
+          if (( changed >= 3000 )); then
+            conclusion=failure; reason="the list of files may be cut ($changed files)"
+          else
+            gh api --paginate "repos/$REPO/pulls/$number/files?per_page=100" --jq '.[] | [.filename, .previous_filename // ""] | @tsv' > files.tsv
+            listed=$(wc -l < files.tsv)
+            (( listed == changed )) || { echo "::error::GitHub listed $listed files of $changed"; exit 1; }
+            # One command reads the file: a failed read stops the job instead of counting nothing.
+            touched=$(awk -F '\t' '$1 ~ /^(\.github\/|CODEOWNERS$|docs\/CODEOWNERS$)/ || $2 ~ /^(\.github\/|CODEOWNERS$|docs\/CODEOWNERS$)/ { n++ } END { print n + 0 }' files.tsv)
+            if (( touched > 0 )); then
+              conclusion=failure; reason="it changes the path of the verdict ($touched files under .github/ or CODEOWNERS)"
+            else
+              conclusion=success; reason="it leaves the path of the verdict unchanged"
+            fi
+          fi
+          {
+            echo "post=true"
+            echo "pull=$number"
+            echo "conclusion=$conclusion"
+            echo "summary=Pull request #$number at $HEAD_SHA: $conclusion, $reason."
+          } >> "$GITHUB_OUTPUT"
       - name: Mint the installation token, checks only
+        if: steps.decide.outputs.post == 'true'
         id: token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          client-id: ${{ vars.AOS_VERDICT_APP_CLIENT_ID }}
+          client-id: Iv23liJhZ4mNjC1NvGmZ
           private-key: ${{ secrets.AOS_VERDICT_APP_PRIVATE_KEY }}
           permission-checks: write
       - name: Post the verdict check
+        if: steps.decide.outputs.post == 'true'
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
           REPO: ${{ github.repository }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
-          REQUEST_RUN: ${{ github.event.workflow_run.id }}
-          REQUEST_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          CONCLUSION: ${{ steps.decide.outputs.conclusion }}
+          SUMMARY: ${{ steps.decide.outputs.summary }}
         run: |
           set -euo pipefail
-          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the head is not a commit id"; exit 1; }
-          [[ "$REQUEST_RUN" =~ ^[0-9]+$ ]] || { echo "::error::the request run is not an id"; exit 1; }
-          [[ "$HEAD_REPO" == "$REPO" ]] || { echo "::error::the head comes from another repository"; exit 1; }
-          if [[ "$REQUEST_CONCLUSION" == success ]]; then conclusion=success; else conclusion=failure; fi
+          [[ "$CONCLUSION" == success || "$CONCLUSION" == failure ]] || { echo "::error::no closed conclusion"; exit 1; }
           gh api -X POST "repos/$REPO/check-runs" \
-            -f name=aos-verdict -f head_sha="$HEAD_SHA" -f status=completed -f conclusion="$conclusion" \
-            -f "output[title]=verdict $conclusion" \
-            -f "output[summary]=Request run $REQUEST_RUN ended $REQUEST_CONCLUSION." \
+            -f name=aos-verdict -f head_sha="$HEAD_SHA" -f status=completed -f conclusion="$CONCLUSION" \
+            -f "output[title]=verdict $CONCLUSION" -f "output[summary]=$SUMMARY" \
             --jq '"posted check run \(.id) by app \(.app.id) (\(.app.slug)): \(.conclusion)"'
