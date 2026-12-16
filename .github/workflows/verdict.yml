@@ -54,15 +54,20 @@ jobs:
           (( ${#pulls[@]} == 1 )) || { echo "::error::several open pull requests into main share this head"; exit 1; }
           number="${pulls[0]}"
           [[ "$number" =~ ^[0-9]+$ ]] || { echo "::error::the pull request is not a number"; exit 1; }
-          changed=$(gh api "repos/$REPO/pulls/$number" --jq '.changed_files')
-          [[ "$changed" =~ ^[0-9]+$ ]] || { echo "::error::the count of files is not a number"; exit 1; }
-          # GitHub lists at most 3000 files of a pull request: a list it may have cut is not read as whole.
-          if (( changed >= 3000 )); then
-            conclusion=failure; reason="the list of files may be cut ($changed files)"
+          # The decision rests on two commits, never on the pull request as it moves: one read gives its head and its
+          # base, the head must be the woken head, and the files are those between the two commits (compare reads
+          # BASE...HEAD from their merge base, as a pull request does). A head pushed meanwhile changes nothing here.
+          gh api "repos/$REPO/pulls/$number" --jq '[.head.sha, .base.sha, .base.ref] | @tsv' > pull.tsv
+          IFS=$'\t' read -r pull_head base_sha base_ref < pull.tsv
+          [[ "$pull_head" == "$HEAD_SHA" ]] || { echo "::error::the pull request moved to another head"; exit 1; }
+          [[ "$base_ref" == main ]] || { echo "::error::the pull request is not into main"; exit 1; }
+          [[ "$base_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the base is not a commit id"; exit 1; }
+          gh api "repos/$REPO/compare/$base_sha...$HEAD_SHA" --jq '.files[] | [.filename, .previous_filename // ""] | @tsv' > files.tsv
+          listed=$(wc -l < files.tsv)
+          # Compare gives at most 300 files: a list that reaches it may be cut and is not read as whole.
+          if (( listed >= 300 )); then
+            conclusion=failure; reason="the list of files may be cut ($listed files)"
           else
-            gh api --paginate "repos/$REPO/pulls/$number/files?per_page=100" --jq '.[] | [.filename, .previous_filename // ""] | @tsv' > files.tsv
-            listed=$(wc -l < files.tsv)
-            (( listed == changed )) || { echo "::error::GitHub listed $listed files of $changed"; exit 1; }
             # One command reads the file: a failed read stops the job instead of counting nothing.
             touched=$(awk -F '\t' '$1 ~ /^(\.github\/|CODEOWNERS$|docs\/CODEOWNERS$)/ || $2 ~ /^(\.github\/|CODEOWNERS$|docs\/CODEOWNERS$)/ { n++ } END { print n + 0 }' files.tsv)
             if (( touched > 0 )); then
@@ -75,7 +80,7 @@ jobs:
             echo "post=true"
             echo "pull=$number"
             echo "conclusion=$conclusion"
-            echo "summary=Pull request #$number at $HEAD_SHA: $conclusion, $reason."
+            echo "summary=Pull request #$number, $base_sha...$HEAD_SHA: $conclusion, $reason."
           } >> "$GITHUB_OUTPUT"
       - name: Mint the installation token, checks only
         if: steps.decide.outputs.post == 'true'
