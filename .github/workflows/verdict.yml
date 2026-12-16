@@ -29,6 +29,8 @@ jobs:
     runs-on: ubuntu-24.04
     environment: verdict
     permissions:
+      # contents: the ref of main and compare; pull-requests: the pull request. GITHUB_TOKEN only reads.
+      contents: read
       pull-requests: read
     steps:
       - name: Decide from the pull request as GitHub holds it
