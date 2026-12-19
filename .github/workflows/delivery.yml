@@ -1,0 +1,77 @@
+name: Delivery witness
+
+# A manual bench for the publisher. There are no caller-supplied paths, branches or payloads.
+# The separate verdict workflow reacts to the pull_request event from the installation.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'cdeust/aos-witness'
+      && github.actor == github.repository_owner
+      && github.ref == 'refs/heads/main'
+      && github.run_attempt == 1
+    environment: delivery
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require the delivery identity
+        env:
+          CONFIGURED: ${{ vars.AOS_DELIVERY_APP_CLIENT_ID != '' && secrets.AOS_DELIVERY_APP_PRIVATE_KEY != '' }}
+        run: |
+          if [[ "$CONFIGURED" != true ]]; then
+            echo "::error::Set the delivery App client ID and private key in the delivery environment."
+            exit 1
+          fi
+
+      # With neither owner nor repositories set, the action requests only this repository.
+      - name: Mint a repository installation token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.AOS_DELIVERY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AOS_DELIVERY_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Publish one file and verify the resulting pull request
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$APP_SLUG" == aos-livraison-cdeust ]] || { echo "::error::Unexpected delivery App"; exit 1; }
+          repo="repos/$GITHUB_REPOSITORY"
+          branch="delivery/witness-$GITHUB_RUN_ID"
+          path="receipts/$GITHUB_RUN_ID.md"
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          title="Witness delivery $GITHUB_RUN_ID"
+          base=$(gh api "$repo/git/ref/heads/main" --jq .object.sha)
+          [[ "$base" == "$GITHUB_SHA" ]] || { echo "::error::main moved since dispatch"; exit 1; }
+
+          # Prepare the commit before creating a reference. Never update an existing branch.
+          tree=$(gh api "$repo/git/commits/$base" --jq .tree.sha)
+          content=$(printf 'Delivery witness for [%s](%s) at %s.\n' "$GITHUB_RUN_ID" "$run_url" "$base")
+          new_tree=$(jq -cn --arg tree "$tree" --arg path "$path" --arg content "$content" \
+            '{base_tree:$tree,tree:[{path:$path,mode:"100644",type:"blob",content:($content+"\n")}]}' |
+            gh api "$repo/git/trees" --input - --jq .sha)
+          head=$(gh api "$repo/git/commits" -f message="$title" -f tree="$new_tree" -f "parents[]=$base" --jq .sha)
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]]
+          gh api "$repo/compare/$base...$head" | jq -e --arg path "$path" --arg head "$head" '
+            .ahead_by == 1 and .behind_by == 0 and .commits[0].sha == $head and
+            (.files | length) == 1 and .files[0].filename == $path and .files[0].status == "added"' >/dev/null
+          gh api "$repo/git/refs" -f ref="refs/heads/$branch" -f sha="$head" --silent
+          printf 'Branch %s at %s\n\n' "$branch" "$head" >> "$GITHUB_STEP_SUMMARY"
+          number=$(gh api "$repo/pulls" -f base=main -f head="$branch" -f title="$title" \
+            -f body="Delivery trial from $run_url. Check the independent verdict, then close without merging." --jq .number)
+          [[ "$number" =~ ^[1-9][0-9]*$ ]]
+          gh api "$repo/pulls/$number" | jq -e --arg author "${APP_SLUG}[bot]" --arg repo "$GITHUB_REPOSITORY" \
+            --arg base "$base" --arg head "$head" --arg branch "$branch" '
+            .user.login == $author and .user.type == "Bot" and .state == "open" and
+            .base.repo.full_name == $repo and .base.ref == "main" and .base.sha == $base and
+            .head.repo.full_name == $repo and .head.ref == $branch and .head.sha == $head' >/dev/null
+          printf '[Pull request #%s](%s/%s/pull/%s) by %s[bot] from %s. Check the independent aos-verdict on its head.\n' \
+            "$number" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$number" "$APP_SLUG" "$base" >> "$GITHUB_STEP_SUMMARY"
